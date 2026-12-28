@@ -1,0 +1,36 @@
+# Core build & workspace tools
+build-essential
+cmake
+git
+curl
+pkg-config
+python3-pip
+python3-rosdep
+python3-colcon-common-extensions
+python3-vcstool
+
+# Python system packages compatible with ROS 2 Humble
+python3-numpy
+python3-opencv
+python3-yaml
+python3-pyqt5
+python3-serial
+python3-requests
+
+# C++ / Qt5 / Eigen dependencies
+qtbase5-dev
+libqt5core5a
+libqt5gui5
+libqt5opengl5
+libqt5widgets5
+libeigen3-dev
+
+# Hardware, camera (Astra / USB / V4L2), LiDAR & audio
+udev
+v4l-utils
+libusb-1.0-0-dev
+libgoogle-glog-dev
+libgflags-dev
+libopenni2-dev
+portaudio19-dev
+alsa-utils

@@ -1,0 +1,23 @@
+# Souta Autonomous Service Robot — consolidated Python runtime dependencies (Python 3.10)
+
+# Core ML / Vision
+numpy<2                         # compatible with ultralytics + ROS 2 Humble
+typing-extensions>=4.4.0
+PyYAML
+
+# OpenCV (use --skip-opencv-pip on Jetson to preserve system OpenCV/GStreamer)
+opencv-python>=4.8.1.78
+
+# YOLO11 / Ultralytics & Tracking (ByteTrack)
+ultralytics==8.4.6
+lap>=0.5.12
+
+# RTMPose (HandWaveDetection_Pose)
+rtmlib
+
+# Voice Wakeword / STT
+vosk==0.3.45
+
+# Kiosk HTTP / Serial helpers
+requests
+pyserial
