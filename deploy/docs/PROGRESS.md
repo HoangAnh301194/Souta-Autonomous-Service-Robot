@@ -1,6 +1,6 @@
 # SOUTA deployment acceptance
 
-- Current milestone: M3 startup. Branch `feature/system-packaging`, baseline `8320b83`; candidate changes are uncommitted. Sensor/perception/backend/kiosk Orin acceptance PASS with base controller locked. Full Hoverboard motion and Navigation test PENDING explicit motor-test authorization.
+- Current milestone: M3 startup. Branch `feature/system-packaging`, current commit `0266e93` (pushed). Sensor/perception/backend/kiosk Orin acceptance PASS with base controller locked. Full Hoverboard motion and Navigation test PENDING; it is outside the confirmed sensor/UI-only test scope.
 - Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
