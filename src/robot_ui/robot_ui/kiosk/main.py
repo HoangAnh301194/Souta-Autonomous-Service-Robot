@@ -3,14 +3,16 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
 import threading
 from pathlib import Path
 
 import rclpy
-from PyQt5.QtCore import QLibraryInfo, Qt
+from PyQt5.QtCore import QLibraryInfo, QTimer, Qt
 from PyQt5.QtWidgets import QApplication
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
 
 from robot_ui.kiosk.ros_node import KioskRosNode
@@ -163,7 +165,17 @@ def main(args: list[str] | None = None) -> int:
     elif options.auto_start_9router:
         print("[robot_ui] 9router autostart skipped: incomplete LLM configuration.", flush=True)
 
-    rclpy.init(args=raw_args)
+    managed_session = bool(os.environ.get("SOUTA_STARTUP_STOP_FILE"))
+    rclpy.init(
+        args=raw_args,
+        signal_handler_options=(
+            SignalHandlerOptions.NO if managed_session else SignalHandlerOptions.ALL
+        ),
+    )
+    if managed_session:
+        # Let Qt unwind its event loop and worker threads before ROS teardown.
+        signal.signal(signal.SIGINT, lambda *_: application.quit())
+        signal.signal(signal.SIGTERM, lambda *_: application.quit())
     signals = KioskSignals()
     ros_node = KioskRosNode(signals)
     executor = MultiThreadedExecutor(num_threads=2)
@@ -171,6 +183,8 @@ def main(args: list[str] | None = None) -> int:
     # Connect Qt signals before processing latched ROS topics such as /map.
     # Otherwise the first TRANSIENT_LOCAL map can arrive before the UI is ready.
     window = KioskWindow(ros_node, signals)
+    if managed_session:
+        application.aboutToQuit.connect(window.close)
     if options.windowed:
         window.resize(1024, 600)
         window.show()
@@ -180,6 +194,10 @@ def main(args: list[str] | None = None) -> int:
     ros_thread = threading.Thread(target=executor.spin, name="robot-ui-ros", daemon=True)
     ros_thread.start()
 
+    # rclpy handles SIGINT/SIGTERM. Let Qt exit so its owned router is reaped.
+    shutdown_timer = QTimer(application)
+    shutdown_timer.timeout.connect(lambda: application.quit() if not rclpy.ok() else None)
+    shutdown_timer.start(100)
     try:
         return application.exec_()
     finally:

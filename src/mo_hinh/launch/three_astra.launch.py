@@ -12,7 +12,7 @@ from pathlib import Path
 
 # This helper is installed alongside the launch file by the mo_hinh package.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _astra_serial_resolver import resolve_available_cameras
+from _astra_serial_resolver import resolve_available_cameras, stable_video_path
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction, TimerAction
@@ -61,7 +61,7 @@ def generate_launch_description():
             }],
         )
 
-    def build_ai_rgb_node(ai_video, ai_serial, allow_missing):
+    def build_ai_rgb_node(ai_video, ai_serial, allow_missing, strict_rgb):
         resolved_device = os.path.realpath(ai_video)
         if (not os.path.exists(resolved_device)
                 or not stat.S_ISCHR(os.stat(resolved_device).st_mode)):
@@ -80,7 +80,7 @@ def generate_launch_description():
             namespace='ai_camera/color',
             output='screen',
             parameters=[{
-                'video_device': resolved_device,
+                'video_device': ai_video if strict_rgb else resolved_device,
                 'image_width': ParameterValue(
                     LaunchConfiguration('ai_color_width'), value_type=int
                 ),
@@ -93,7 +93,8 @@ def generate_launch_description():
                 'camera_name': 'ai_camera',
                 'frame_id': 'ai_camera_color_optical_frame',
                 'reconnect_interval': 1.0,
-                'auto_detect_fallback': True,
+                'auto_detect_fallback': not strict_rgb,
+                'reconnect_on_loss': not strict_rgb,
             }],
         )
         return node, None
@@ -135,15 +136,18 @@ def generate_launch_description():
         front_serial = LaunchConfiguration('front_serial').perform(context).strip()
         rear_serial = LaunchConfiguration('rear_serial').perform(context).strip()
         ai_serial = LaunchConfiguration('ai_serial').perform(context).strip()
+        enable_ai_rgb = _is_true(LaunchConfiguration('enable_ai_rgb').perform(context))
+        strict_rgb = _is_true(LaunchConfiguration('strict_rgb_identity').perform(context))
         ai_video_device = LaunchConfiguration('ai_video_device').perform(context).strip()
 
         available_serials, ai_video, report, missing_serials = resolve_available_cameras(
             ai_serial=ai_serial,
             front_serial=front_serial,
             rear_serial=rear_serial,
-            enable_ai=enable_ai,
+            enable_ai=enable_ai and enable_ai_rgb,
             allow_missing=allow_missing,
-            ai_video_override=ai_video_device,
+            ai_video_override=None if strict_rgb else ai_video_device,
+            allow_rgb_fallback=not strict_rgb,
         )
 
         start_front = enable_front and (front_serial in available_serials)
@@ -152,10 +156,15 @@ def generate_launch_description():
 
         ai_rgb_node = None
         ai_rgb_warn = None
-        if enable_ai and ai_video is not None:
-            ai_rgb_node, ai_rgb_warn = build_ai_rgb_node(
-                ai_video, ai_serial, allow_missing
-            )
+        if enable_ai and enable_ai_rgb and ai_video is not None:
+            video_path = stable_video_path(ai_video) if strict_rgb else ai_video
+            if video_path:
+                ai_rgb_node, ai_rgb_warn = build_ai_rgb_node(
+                    video_path, ai_serial, allow_missing, strict_rgb
+                )
+            else:
+                ai_rgb_warn = f"AI RGB {ai_video} lacks a stable /dev/v4l/by-path link."
+
 
         active_depth_count = int(start_front) + int(start_rear) + int(start_ai_depth)
         device_num_raw = LaunchConfiguration('device_num').perform(context).strip().lower()
@@ -235,6 +244,8 @@ def generate_launch_description():
         # AI Depth is a separate OpenNI stream from the UVC RGB image.
         # Depth and RGB pixels are NOT assumed registered.
         DeclareLaunchArgument('enable_ai_depth', default_value='true'),
+        DeclareLaunchArgument('enable_ai_rgb', default_value='true'),
+        DeclareLaunchArgument('strict_rgb_identity', default_value='false'),
         DeclareLaunchArgument('ai_depth_width', default_value='160'),
         DeclareLaunchArgument('ai_depth_height', default_value='120'),
         DeclareLaunchArgument('ai_depth_fps', default_value='15'),

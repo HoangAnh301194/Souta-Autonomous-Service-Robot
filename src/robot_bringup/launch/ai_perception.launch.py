@@ -3,7 +3,7 @@ from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -133,6 +133,9 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('yolo_start_delay', default_value='8.0'),
+        DeclareLaunchArgument('enable_pose', default_value='true'),
+        DeclareLaunchArgument('pose_start_delay', default_value='9.0'),
         DeclareLaunchArgument('enable_cameras', default_value='true'),
         DeclareLaunchArgument('enable_obstacle_detectors', default_value='true'),
         DeclareLaunchArgument('enable_ai_nodes', default_value='true'),
@@ -161,6 +164,13 @@ def generate_launch_description():
         # front_camera starts at 0s and rear_camera starts at 2.0s in three_astra.launch.py.
         TimerAction(period=3.5, actions=[obstacle_launch], condition=IfCondition(enable_obstacle_detectors)),
         # Wait for three_astra.launch.py (ai RGB starts at 6s) before starting AI consumers.
-        TimerAction(period=8.0, actions=[yolo_launch], condition=IfCondition(enable_ai_nodes)),
-        TimerAction(period=9.0, actions=[hand_wave_launch, rough_localizer_node], condition=IfCondition(enable_ai_nodes)),
+        TimerAction(period=LaunchConfiguration('yolo_start_delay'), actions=[yolo_launch], condition=IfCondition(enable_ai_nodes)),
+        TimerAction(
+            period=LaunchConfiguration('pose_start_delay'),
+            condition=IfCondition(enable_ai_nodes),
+            actions=[GroupAction(
+                actions=[hand_wave_launch, rough_localizer_node],
+                condition=IfCondition(LaunchConfiguration('enable_pose')),
+            )],
+        ),
     ])

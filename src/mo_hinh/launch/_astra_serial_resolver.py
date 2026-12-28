@@ -292,6 +292,13 @@ def resolve_video_from_serial(
     return match, report
 
 
+def stable_video_path(video, directory=Path("/dev/v4l/by-path")):
+    """Keep the verified USB path rather than a reusable video index."""
+    target = Path(video).resolve()
+    return next((str(link) for link in sorted(directory.glob("*"))
+                 if link.is_symlink() and link.resolve() == target), None)
+
+
 def find_fallback_uvc_video(
     sys_video_root=Path("/sys/class/video4linux"),
     dev_root=Path("/dev"),
@@ -333,6 +340,7 @@ def resolve_available_cameras(
     sys_video_root=Path("/sys/class/video4linux"),
     dev_root=Path("/dev"),
     ai_video_override=None,
+    allow_rgb_fallback=True,
 ):
     """Inspect connected Astra cameras and resolve AI RGB only when present.
 
@@ -414,6 +422,8 @@ def resolve_available_cameras(
             dev_root=dev_root,
         )
     except CameraIdentityError as exc:
+        if not allow_rgb_fallback and allow_missing:
+            return set(present_serials), None, [f"AI RGB disabled: {exc}"], missing_serials
         # If front/rear lacks UVC RGB, still verify ai_serial unambiguously against its own hub.
         if len(present_serials) > 1:
             try:

@@ -36,6 +36,7 @@ class ResilientCameraNode(Node):
         self.declare_parameter("frame_id", "ai_camera_color_optical_frame")
         self.declare_parameter("reconnect_interval", 1.0)
         self.declare_parameter("auto_detect_fallback", True)
+        self.declare_parameter("reconnect_on_loss", True)
 
         self.video_device_param = str(self.get_parameter("video_device").value)
         self.image_width = int(self.get_parameter("image_width").value)
@@ -45,6 +46,7 @@ class ResilientCameraNode(Node):
         self.frame_id = str(self.get_parameter("frame_id").value)
         self.reconnect_interval = float(self.get_parameter("reconnect_interval").value)
         self.auto_detect_fallback = bool(self.get_parameter("auto_detect_fallback").value)
+        self.reconnect_on_loss = bool(self.get_parameter("reconnect_on_loss").value)
 
         # Publishers
         self.pub_image = self.create_publisher(Image, "image_raw", 10)
@@ -211,6 +213,9 @@ class ResilientCameraNode(Node):
 
                 if self._open_camera():
                     warn_logged = False
+                elif not self.reconnect_on_loss:
+                    self.get_logger().warn("Camera input is unavailable; restart startup to verify identity again.")
+                    return
                 else:
                     time.sleep(self.reconnect_interval)
                     continue
@@ -225,6 +230,9 @@ class ResilientCameraNode(Node):
                         f"Đang giải phóng cổng và chuyển sang chế độ tự phục hồi..."
                     )
                     self._close_camera()
+                    if not self.reconnect_on_loss:
+                        self.get_logger().warn("Camera disconnected; restart startup to verify identity again.")
+                        return
                     time.sleep(0.5)
                     continue
 
@@ -265,6 +273,8 @@ class ResilientCameraNode(Node):
             except Exception as exc:
                 self.get_logger().warn(f"[RESILIENT_CAM] Ngoại lệ khi đọc frame: {exc}")
                 self._close_camera()
+                if not self.reconnect_on_loss:
+                    return
                 time.sleep(0.5)
 
     def destroy_node(self) -> None:

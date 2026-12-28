@@ -2,6 +2,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -18,6 +19,9 @@ def generate_launch_description():
     ekf_config_file = os.path.join(pkg_layer1, 'config', 'ekf_3sources.yaml')
     scan_filter_config_file = os.path.join(pkg_layer1, 'config', 'scan_filter.yaml')
 
+    sensor_only = LaunchConfiguration('sensor_only')
+    enable_lidar = LaunchConfiguration('enable_lidar')
+    enable_imu = LaunchConfiguration('enable_imu')
     use_sim_time   = LaunchConfiguration('use_sim_time')
     esp_port       = LaunchConfiguration('esp_port')
     lidar_port     = LaunchConfiguration('lidar_port')
@@ -41,6 +45,7 @@ def generate_launch_description():
         package='sllidar_ros2',
         executable='sllidar_node',
         name='sllidar_node',
+        condition=IfCondition(enable_lidar),
         output='screen',
         parameters=[{
             'serial_port': lidar_port,
@@ -56,6 +61,7 @@ def generate_launch_description():
     laser_filter_node = Node(
         package='laser_filters',
         executable='scan_to_scan_filter_chain',
+        condition=IfCondition(enable_lidar),
         output='screen',
         parameters=[scan_filter_config_file],
         remappings=[
@@ -69,6 +75,7 @@ def generate_launch_description():
         package='bno055_imu',
         executable='bnoneko',
         name='bno055',
+        condition=IfCondition(enable_imu),
         output='screen',
     )
 
@@ -77,6 +84,7 @@ def generate_launch_description():
         package='layer1_bringup',
         executable='esp_bridge',
         name='esp_bridge',
+        condition=UnlessCondition(sensor_only),
         output='screen',
         parameters=[{
             'esp_port': esp_port,
@@ -89,11 +97,12 @@ def generate_launch_description():
         package='rf2o_laser_odometry',
         executable='rf2o_laser_odometry_node',
         name='rf2o_laser_odometry',
+        condition=IfCondition(enable_lidar),
         output='screen',
         parameters=[{
             'laser_scan_topic': '/scan',
-            'odom_topic': '/odom_rf2o',
-            'publish_tf': False,
+            'odom_topic': ParameterValue(LaunchConfiguration('rf2o_odom_topic'), value_type=str),
+            'publish_tf': ParameterValue(sensor_only, value_type=bool),
             'base_frame_id': 'base_footprint',
             'odom_frame_id': 'odom',
             'init_pose_from_topic': '',
@@ -106,6 +115,7 @@ def generate_launch_description():
         package='robot_localization',
         executable='ekf_node',
         name='ekf_filter_node',
+        condition=UnlessCondition(sensor_only),
         output='screen',
         parameters=[ekf_config_file],
         remappings=[
@@ -114,6 +124,11 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('sensor_only', default_value='false',
+                              description='Keep motor-capable bridge and wheel EKF offline.'),
+        DeclareLaunchArgument('enable_lidar', default_value='true'),
+        DeclareLaunchArgument('enable_imu', default_value='true'),
+        DeclareLaunchArgument('rf2o_odom_topic', default_value='/odom_rf2o'),
         DeclareLaunchArgument(
             'use_sim_time',
             default_value='false',

@@ -1,6 +1,7 @@
 # SOUTA deployment acceptance
 
-- Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`. Phase 3 has not started.
+- Current milestone: M3 startup. Branch `feature/system-packaging`, baseline `8320b83`; candidate changes are uncommitted. Sensor/perception/backend/kiosk Orin acceptance PASS with base controller locked. Full Hoverboard motion and Navigation test PENDING explicit motor-test authorization.
+- Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
 - PASS: approved rosdep APT transaction (two packages, zero upgrades/removals), final rosdep simulation (no transactions), and two isolated dependency setup runs with `--skip-pip --no-build --no-validate`. ARM64 build and validation run separately.
@@ -99,3 +100,13 @@ Logs: `/tmp/souta-phase2-pc-final-real.log`,
 `/tmp/souta-phase2-orin-product-retest.log`,
 `/tmp/souta-phase2-orin-product-final.log`, `/tmp/souta-phase2-orin-fixture.log`,
 and `/tmp/souta-phase2-orin-integrity.log`.
+
+## M3 startup status
+
+- PASS: PC startup tests 10/10 and Astra resolver tests 8/8; ARM64 build and launch-file parsing passed in isolated Orin checkout.
+- PASS: real Orin LiDAR, three Astra cameras, stable AI RGB mapping, both obstacle outputs, YOLO tracking, RTMPose output, backend status, and kiosk-to-backend connection.
+- PASS: motor-locked startup reports Navigation not ready; IMU remains disabled; SIGINT shutdown leaves no ROS nodes or owned launch processes.
+- PENDING: Hoverboard/base-controller/Nav2 physical test. This is outside the confirmed sensor/UI-only safety envelope.
+- DEFERRED: LLM/voice integration and visual pixel review; isolated checkout carries placeholder LLM settings. USB topology was checked, electrical hub power margin was not.
+- Fixes from Orin evidence: disable Ultralytics DNS probe in AI child processes; close the kiosk window before managed ROS teardown; stop kiosk before backend dependencies.
+- Evidence and reproduction: [`M3_STARTUP.md`](M3_STARTUP.md). Final Orin log: `/tmp/souta-m3-startup-final.log`.

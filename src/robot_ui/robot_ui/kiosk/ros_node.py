@@ -187,7 +187,10 @@ class KioskRosNode(Node):
         else:
             self._amcl_get_state_client = None
         self._localization_state: LocalizationState = LocalizationState.NOT_INITIALIZED
-        self._localization_message: str = "Chưa thiết lập vị trí ban đầu"
+        self._localization_message: str = (
+            "Navigation chưa sẵn sàng: base controller đang khóa trong phiên M3."
+            if os.environ.get("SOUTA_STARTUP_STOP_FILE") else "Chưa thiết lập vị trí ban đầu"
+        )
         self._loc_session_token: str = ""
         self._last_initial_pose_sent_at: float = 0.0
         self._last_amcl_pose_at: float = 0.0
@@ -605,6 +608,9 @@ class KioskRosNode(Node):
             )
 
     def navigate_to(self, location: str) -> None:
+        if self._startup_owns_layers("request navigation"):
+            self.signals.command_status_changed.emit("warning", "Navigation chưa sẵn sàng trong phiên M3.")
+            return
         target = location.strip()
         if not target:
             return
@@ -685,6 +691,9 @@ class KioskRosNode(Node):
         self.signals.command_status_changed.emit(tone, f"{tag} {result.finish_message}")
 
     def navigate_to_pose(self, x: float, y: float, yaw: float) -> None:
+        if self._startup_owns_layers("request navigation"):
+            self.signals.command_status_changed.emit("warning", "Navigation chưa sẵn sàng trong phiên M3.")
+            return
         is_ready, reason = self.is_navigation_ready()
         if not is_ready:
             self.get_logger().error(f"[NAV][ERROR] Từ chối navigate_to_pose: {reason}")
@@ -943,6 +952,9 @@ class KioskRosNode(Node):
 
     def start_patrol(self) -> None:
         """Kích hoạt bắt đầu tuần tra từ Mission Controller."""
+        if self._startup_owns_layers("request navigation"):
+            self.signals.command_status_changed.emit("warning", "Navigation chưa sẵn sàng trong phiên M3.")
+            return
         is_ready, reason = self.is_navigation_ready()
         if not is_ready:
             self.get_logger().error(f"[PATROL][ERROR] Từ chối start_patrol: {reason}")
@@ -1076,12 +1088,20 @@ class KioskRosNode(Node):
             cmd += f" && source '{ws_setup}'"
         return cmd + " && "
 
+    def _startup_owns_layers(self, operation: str) -> bool:
+        if not os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            return False
+        self.get_logger().warning(f"Cannot {operation}: deploy/start.sh owns the ROS stack.")
+        return True
+
     def start_slam(self) -> None:
         """Khởi chạy node SLAM mapping qua launch file real_slam.launch.py.
 
         Tự động kiểm tra và khởi chạy Layer 1 (phần cứng LiDAR & Odometry) nếu chưa chạy,
         đảm bảo slam_toolbox có dữ liệu /scan và TF để xây dựng map (chuẩn hóa theo gui_v3).
         """
+        if self._startup_owns_layers("start SLAM"):
+            return
         if self._slam_proc and self._slam_proc.poll() is None:
             self.get_logger().info("[KIOSK SLAM] Tiến trình SLAM đang chạy rồi.")
             self.signals.slam_status_changed.emit(True, "SLAM đang chạy")
@@ -1206,6 +1226,8 @@ class KioskRosNode(Node):
 
     def apply_localization_map(self, map_yaml_path: str, backend: str = "amcl") -> None:
         """Lưu cấu hình và khởi chạy chế độ định vị với bản đồ được chọn qua layer2 duy nhất."""
+        if self._startup_owns_layers("switch localization map or backend"):
+            return
         self._selected_map_yaml = map_yaml_path
         self._selected_backend = backend
         if hasattr(self, "cancel_pending_initial_pose"):
@@ -1867,6 +1889,10 @@ class KioskRosNode(Node):
 
             threading.Thread(target=_sound_worker, daemon=True).start()
         elif test_name == "jog_motor":
+            if self._startup_owns_layers("jog motor"):
+                self.signals.actuator_test_result.emit(test_name, False, "Base controller đang khóa trong phiên M3.")
+                return
+
             def _jog_worker():
                 try:
                     tw = Twist()
@@ -2077,6 +2103,8 @@ class KioskRosNode(Node):
 
     def swap_serial_ports(self) -> tuple[str, str, str]:
         """Hoán đổi vị trí giữa cổng Hoverboard/ESP32 và cổng LiDAR."""
+        if self._startup_owns_layers("swap serial ports"):
+            return self.get_detected_ports()
         self._force_swap_ports = not self._force_swap_ports
         from robot_ui.kiosk.serial_resolver import detect_serial_ports
 
@@ -2088,6 +2116,9 @@ class KioskRosNode(Node):
 
     def get_detected_ports(self) -> tuple[str, str, str]:
         """Trả về tuple (esp_port, lidar_port, detect_src) từ cache hoặc quét nhanh."""
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            return (os.getenv("SOUTA_STARTUP_ESP_PORT", ""),
+                    os.getenv("SOUTA_STARTUP_LIDAR_PORT", ""), "deploy/start.sh preflight")
         if getattr(self, "_cached_serial_ports", None) is not None:
             return self._cached_serial_ports
         from robot_ui.kiosk.serial_resolver import detect_serial_ports
@@ -2097,6 +2128,11 @@ class KioskRosNode(Node):
 
     def rescan_serial_ports_async(self, callback: Any = None) -> None:
         """Quét và làm mới thông tin cổng Serial trên luồng nền (non-blocking)."""
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            if callback:
+                callback(*self.get_detected_ports())
+            return
+
         def _scan_worker():
             from robot_ui.kiosk.serial_resolver import detect_serial_ports
             ports = detect_serial_ports(force_swap=self._force_swap_ports, active_rescan=True)
@@ -2111,6 +2147,8 @@ class KioskRosNode(Node):
 
     def start_layer(self, layer_key: str) -> None:
         """Khởi động tầng tiến trình tương ứng bảo đảm thread-safe và nguyên tử."""
+        if self._startup_owns_layers("start layer"):
+            return
         canonical = self._canonical_layer_key(layer_key)
         if not (canonical.startswith("layer") and canonical[5:].isdigit()):
             canonical = self.LAYER_ALIAS_MAP.get(layer_key, "layer1")
@@ -2363,6 +2401,8 @@ class KioskRosNode(Node):
 
     def stop_layer(self, layer_key: str) -> None:
         """Dừng tầng tiến trình tương ứng bảo đảm thread-safe và xác nhận dừng trước khi chuyển STOPPED."""
+        if self._startup_owns_layers("stop layer"):
+            return
         canonical = self._canonical_layer_key(layer_key)
         if not (canonical.startswith("layer") and canonical[5:].isdigit()):
             canonical = self.LAYER_ALIAS_MAP.get(layer_key, "layer1")
@@ -2477,6 +2517,14 @@ class KioskRosNode(Node):
 
     def cleanup_ros_processes(self) -> None:
         """Dọn dẹp triệt để tất cả các tiến trình ROS 2 nền và giải phóng tài nguyên cổng/bộ nhớ."""
+        stop_file = os.environ.get("SOUTA_STARTUP_STOP_FILE")
+        if stop_file:
+            try:
+                FilePath(stop_file).touch()
+            except OSError as exc:
+                self.get_logger().error(f"Could not request startup shutdown: {exc}")
+            return
+
         self.get_logger().info("[EMERGENCY CLEANUP] Quét và đóng sạch toàn bộ tiến trình ROS 2...")
         self._record_layer_log("all", "[EMERGENCY CLEANUP] Quét và đóng sạch toàn bộ tiến trình ROS 2...")
         patterns = [

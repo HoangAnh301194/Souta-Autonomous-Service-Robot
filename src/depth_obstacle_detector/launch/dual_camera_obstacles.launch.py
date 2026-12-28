@@ -1,5 +1,6 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -14,6 +15,7 @@ def generate_launch_description():
         package='depth_obstacle_detector',
         executable='obstacle_detector',
         name='front_depth_obstacle_detector',
+        condition=IfCondition(LaunchConfiguration('enable_front')),
         output='screen',
         parameters=[{
             'config_file': front_config,
@@ -26,6 +28,7 @@ def generate_launch_description():
         package='depth_obstacle_detector',
         executable='obstacle_detector',
         name='rear_depth_obstacle_detector',
+        condition=IfCondition(LaunchConfiguration('enable_rear')),
         output='screen',
         parameters=[{
             'config_file': rear_config,
@@ -35,6 +38,8 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument('enable_front', default_value='true'),
+        DeclareLaunchArgument('enable_rear', default_value='true'),
         DeclareLaunchArgument(
             'front_config',
             description='Path to front depth obstacle detector YAML.',

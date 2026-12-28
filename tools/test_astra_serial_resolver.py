@@ -137,15 +137,30 @@ class SerialRGBResolverTests(unittest.TestCase):
                                         "no matching Linux USB"):
                 fixture.resolve(devices=changed)
 
+    def test_strict_mode_keeps_depth_when_rgb_identity_is_missing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = FakeThreeAstraUSB(temp)
+            (fixture.videos / "video3" / "device").unlink()
+            front, rear, ai = (device.serial for device in fixture.devices)
+            present, video, _, missing = module.resolve_available_cameras(
+                ai, front, rear, openni_devices=fixture.devices,
+                sys_usb_root=fixture.usb, sys_video_root=fixture.videos,
+                dev_root=fixture.dev, allow_rgb_fallback=False,
+            )
+            self.assertEqual(present, {front, rear, ai})
+            self.assertIsNone(video)
+            self.assertFalse(missing)
+
     def test_launch_uses_all_three_serials_no_fixed_usb_path(self):
         launch = (
             ROOT / "src/mo_hinh/launch/three_astra.launch.py"
         ).read_text(encoding="utf-8")
         for item in ("front_serial", "rear_serial", "ai_serial",
-                     "resolve_video_from_serial",
+                     "resolve_available_cameras", "stable_video_path",
                      "launch_verified_cameras", "namespace='ai_camera/color'"):
             self.assertIn(item, launch)
-        self.assertNotIn("ai_video_device", launch)
+        self.assertIn("ai_video_override=None if strict_rgb else ai_video_device", launch)
+        self.assertIn("allow_rgb_fallback=not strict_rgb", launch)
         self.assertNotIn("platform-3610000.usb", launch)
 
 

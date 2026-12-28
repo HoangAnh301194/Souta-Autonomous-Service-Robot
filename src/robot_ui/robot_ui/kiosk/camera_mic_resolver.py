@@ -186,6 +186,9 @@ def get_effective_mic_source(configured_source: str | None = None) -> str:
     if source and source not in ("auto", "default", "@DEFAULT_SOURCE@"):
         return source
 
+    if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+        return "@DEFAULT_SOURCE@"
+
     target_serial = os.getenv("AI_CAMERA_SERIAL", DEFAULT_AI_CAMERA_SERIAL).strip()
     resolved = resolve_ai_camera_mic_source(target_serial)
     if resolved:
