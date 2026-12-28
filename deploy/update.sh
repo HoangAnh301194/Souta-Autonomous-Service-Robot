@@ -218,18 +218,23 @@ plan_build() {
     local has_runtime_change=false
     local -a affected_pkgs=()
 
+    local -a deleted_or_renamed=()
+    while IFS= read -r drf; do
+        [[ -n "${drf}" ]] && deleted_or_renamed+=("${drf}")
+    done < <(git -C "${WORKSPACE_DIR}" diff --name-only --diff-filter=DR "${base_commit}" "${target_commit}")
+
     local f
+    for f in "${deleted_or_renamed[@]:-}"; do
+        if [[ "${f}" == src/* ]]; then
+            echo "full|deleted/renamed path under src/ (${f})|"
+            return 0
+        fi
+    done
+
     for f in "${changed_files[@]}"; do
         if [[ "${f}" == deploy/dependencies/* || "${f}" == ".gitmodules" ]]; then
             needs_full=true
             full_reason="dependency or submodule definition changed (${f})"
-            break
-        fi
-
-        # Deleted or renamed files under src/ can leave stale artifacts or break colcon list mapping
-        if [[ "${f}" == src/* && ! -e "${WORKSPACE_DIR}/${f}" ]]; then
-            needs_full=true
-            full_reason="deleted/renamed path under src/ (${f})"
             break
         fi
 
