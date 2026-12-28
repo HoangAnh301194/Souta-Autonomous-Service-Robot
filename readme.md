@@ -2,7 +2,7 @@
 
 Hệ thống phần mềm robot dịch vụ tự hành Souta (PTIT): điều hướng tự hành (Nav2 / SLAM Toolbox), nhận diện người & vẫy tay (3 Camera Astra Pro + YOLO11 TensorRT + RTMPose), backend nhiệm vụ (Behavior Tree) và giao diện Kiosk cảm ứng (PyQt5 + Voice/LLM/RAG).
 
-- **Nhánh làm việc chính:** `main` (nhánh `main` cũ lưu tại `origin/legacy-main`).
+- **Nhánh làm việc chính:** `main` 
 - **Môi trường mục tiêu:** Ubuntu 22.04, ROS 2 Humble, Python 3.10.
 
 ---
