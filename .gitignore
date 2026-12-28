@@ -48,4 +48,6 @@ pip-delete-this-directory.txt
 
 # Local LLM credentials
 /config/llm.local.env
+# Native deployment state, lock and logs
+/.deploy/
 archive/
