@@ -3,6 +3,7 @@ import time
 
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from sensor_msgs.msg import Imu
 
 import board
@@ -44,6 +45,7 @@ class BNO055IMUPublisher(Node):
         self.sensor = None
         self.connected = False
         self.last_reconnect_attempt = 0.0
+        self.last_calibration_log = 0.0
 
         publish_period = 1.0 / self.publish_rate if self.publish_rate > 0.0 else 0.02
         self.timer = self.create_timer(publish_period, self.timer_callback)
@@ -120,6 +122,15 @@ class BNO055IMUPublisher(Node):
                 )
                 return
 
+            now = time.monotonic()
+            if now - self.last_calibration_log >= 5.0:
+                system, gyro_cal, accel_cal, mag_cal = self.sensor.calibration_status
+                self.get_logger().info(
+                    f'BNO055 calibration sys={system} gyro={gyro_cal} '
+                    f'accel={accel_cal} mag={mag_cal} (0..3)'
+                )
+                self.last_calibration_log = now
+
             imu_msg = Imu()
             imu_msg.header.stamp = self.get_clock().now().to_msg()
             imu_msg.header.frame_id = self.frame_id
@@ -148,6 +159,8 @@ class BNO055IMUPublisher(Node):
             self.disconnect_sensor(reason=f'I2C/OSError: {e}')
 
         except Exception as e:
+            if not rclpy.ok():
+                return
             # Các l?i b?t thu?ng khác cung xem nhu m?t k?t n?i d? t? recovery
             self.disconnect_sensor(reason=f'Unexpected read error: {e}')
 
@@ -158,11 +171,12 @@ def main(args=None):
 
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         node.get_logger().info('Shutting down BNO055 publisher node...')
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

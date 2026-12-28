@@ -118,7 +118,10 @@ def preflight(args):
     print(f"[{'PASS' if cameras.get('rgb') else 'FAIL'}] AI RGB: "
           f"{cameras.get('pairing') or cameras.get('rgb_error', 'no verified USB pair')}", flush=True)
     print("[INFO] USB topology reports identity and port placement; verify hub power separately.", flush=True)
-    print("[SKIP] BNO055 IMU: enable_imu=false (not fitted).", flush=True)
+    if getattr(args, "enable_imu", False):
+        print("[INFO] BNO055 enabled; the driver will verify I2C and live sensor data.", flush=True)
+    else:
+        print("[SKIP] BNO055 IMU: pass --enable-imu to probe the installed sensor.", flush=True)
     return esp, lidar, cameras
 
 

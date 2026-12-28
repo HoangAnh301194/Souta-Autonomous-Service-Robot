@@ -1,6 +1,6 @@
 # SOUTA deployment acceptance
 
-- Current milestone: M3 startup. Branch `feature/system-packaging`, current commit `0266e93` (pushed). Sensor/perception/backend/kiosk Orin acceptance PASS with base controller locked. Full Hoverboard motion and Navigation test PENDING; it is outside the confirmed sensor/UI-only test scope.
+- Current milestone: M3 Orin peripheral acceptance. Branch `feature/system-packaging`, tested baseline `584bcdc`. Sensor/perception/backend/kiosk and IMU startup PASS with base controller locked. Full Hoverboard motion/Nav2 and manual IMU calibration PENDING.
 - Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
@@ -103,10 +103,11 @@ and `/tmp/souta-phase2-orin-integrity.log`.
 
 ## M3 startup status
 
-- PASS: PC startup tests 10/10 and Astra resolver tests 8/8; ARM64 build and launch-file parsing passed in isolated Orin checkout.
-- PASS: real Orin LiDAR, three Astra cameras, stable AI RGB mapping, both obstacle outputs, YOLO tracking, RTMPose output, backend status, and kiosk-to-backend connection.
-- PASS: motor-locked startup reports Navigation not ready; IMU remains disabled; SIGINT shutdown leaves no ROS nodes or owned launch processes.
-- PENDING: Hoverboard/base-controller/Nav2 physical test. This is outside the confirmed sensor/UI-only safety envelope.
-- DEFERRED: LLM/voice integration and visual pixel review; isolated checkout carries placeholder LLM settings. USB topology was checked, electrical hub power margin was not.
-- Fixes from Orin evidence: disable Ultralytics DNS probe in AI child processes; close the kiosk window before managed ROS teardown; stop kiosk before backend dependencies.
-- Evidence and reproduction: [`M3_STARTUP.md`](M3_STARTUP.md). Final Orin log: `/tmp/souta-m3-startup-final.log`.
+- PASS: three startup/shutdown cycles and two-minute Orin soak with `--enable-imu`; no ROS nodes remained after shutdown.
+- PASS: IMU 49.8–50.1 Hz, LiDAR 7.6–7.9 Hz, RF2O 7.4–7.9 Hz, three Astra depth streams 20.7–28.2 Hz, AI RGB 6.2–8.3 Hz, YOLO tracking 3.2–4.4 Hz, RTMPose wave status 3.2–4.2 Hz, backend about 2 Hz.
+- PASS: no USB disconnect/reset or power event in privileged kernel log; mic PCM capture and low-volume playback call succeeded; X11 forwarding opened the existing IMU viewer.
+- WARN: BNO055 read and publish correctly but calibrates `sys=0, gyro=3, accel=0, mag=0`; manual calibration remains pending. GPU GR3D remained 0% in the two-minute sample, so runtime GPU activity is unverified here.
+- SKIP: RGB ROS streams for front/rear Astra (existing launch disables color); external USB hub delivered current cannot be measured from Orin; acoustic output not checked with a microphone.
+- PENDING: Hoverboard controller and Nav2 motor test; no motor command was sent.
+- Fixes from logs: run BNO055 via `ros2 run`; handle ROS external shutdown in BNO055 and hand-wave nodes; use continuous `/pose/wave_detected` for RTMPose readiness.
+- Evidence and reproduction: [`M3_STARTUP.md`](M3_STARTUP.md); final telemetry `/tmp/souta-m3-soak-final-telemetry.log`.

@@ -14,13 +14,14 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hardware_preflight
-from robot_startup import CAMERA_INFO, DEPTH, RGB, TRACKING, Startup, stop_group
+from robot_startup import CAMERA_INFO, DEPTH, IMU, POSE, RGB, TRACKING, Startup, stop_group
 
 
 class FakeStartup(Startup):
     def __init__(self, workspace, available):
         super().__init__(workspace, workspace, Mock(), SimpleNamespace(
-            headless=True, serials=("front", "rear", "ai"), timeout=1.0,
+            headless=True, enable_imu=False,
+            serials=("front", "rear", "ai"), timeout=1.0,
         ))
         self.available = set(available)
         self.readiness.live.side_effect = lambda topics: set(topics) & self.available
@@ -51,7 +52,7 @@ class StartupTests(unittest.TestCase):
         return log.getvalue()
 
     def test_full_perception_without_imu_or_motor(self):
-        ready = {*DEPTH.values(), *CAMERA_INFO.values(), RGB, TRACKING, "/scan", "/odom"}
+        ready = {*DEPTH.values(), *CAMERA_INFO.values(), RGB, TRACKING, POSE, "/scan", "/odom"}
         startup = FakeStartup(self.workspace, ready)
         text = self.bring_up(startup, None, {"path": "/dev/rplidar"}, self.cameras)
         stages = [call[0] for call in startup.calls]
@@ -61,6 +62,24 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(startup.calls[0][-1]["enable_imu"], "false")
         self.assertEqual(startup.calls[-1][-1]["enable_mission"], "false")
         self.assertIn("Navigation not ready", text)
+        self.assertEqual(startup.dependencies["pose"], {RGB, TRACKING, POSE})
+
+    def test_enabled_imu_is_an_isolated_stage(self):
+        ready = {IMU, "/scan", "/odom"}
+        startup = FakeStartup(self.workspace, ready)
+        startup.args.enable_imu = True
+        self.bring_up(startup, None, {"path": "/dev/rplidar"}, {})
+        self.assertEqual([call[0] for call in startup.calls], ["lidar", "imu", "backend"])
+        self.assertEqual(startup.calls[1][1:3], ("bno055_imu", "bnoneko"))
+        self.assertTrue(startup.calls[1][-1]["executable"])
+        self.assertEqual(startup.dependencies["imu"], {IMU})
+
+    def test_missing_imu_does_not_stop_other_stages(self):
+        startup = FakeStartup(self.workspace, {"/scan", "/odom"})
+        startup.args.enable_imu = True
+        text = self.bring_up(startup, None, {"path": "/dev/rplidar"}, {})
+        self.assertIn("Navigation not ready", text)
+        self.assertEqual([call[0] for call in startup.calls], ["lidar", "imu", "backend"])
 
     def test_absent_and_unready_inputs_are_isolated(self):
         startup = FakeStartup(self.workspace, {DEPTH["front"], CAMERA_INFO["front"], RGB})
@@ -110,6 +129,25 @@ class StartupTests(unittest.TestCase):
             startup.supervise()
         stop.assert_called_once_with(child)
 
+    def test_stale_imu_stops_only_imu_stage(self):
+        readiness = Mock()
+        readiness.live.side_effect = lambda topics: set() if topics == {IMU} else set(topics)
+        startup = Startup(self.workspace, self.workspace, readiness, SimpleNamespace())
+        children = {stage: Mock() for stage in ("lidar", "imu", "backend")}
+        for process in children.values():
+            process.poll.return_value = None
+        startup.children = children
+        startup.dependencies = {"lidar": {"/scan"}, "imu": {IMU},
+                                "backend": {"/robot_status"}}
+        def stop_stage(stage):
+            startup.children.pop(stage, None)
+            startup.stopping = True
+        with patch.object(startup, "stop", side_effect=stop_stage) as stop, \
+                redirect_stdout(io.StringIO()):
+            startup.supervise()
+        stop.assert_called_once_with("imu")
+
+
     def test_group_shutdown_leaves_unrelated_process_alive(self):
         sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
         owned = subprocess.Popen(sleeper, start_new_session=True)
@@ -135,6 +173,12 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(yolo_env["YOLO_OFFLINE"], "true")
         self.assertEqual(pose_env["YOLO_OFFLINE"], "true")
         self.assertNotIn("YOLO_OFFLINE", backend_env)
+
+    def test_executable_stage_uses_ros2_run(self):
+        startup = Startup(self.workspace, self.workspace, Mock(), SimpleNamespace())
+        with patch("robot_startup.subprocess.Popen") as popen:
+            startup.launch_executable("imu", "bno055_imu", "bnoneko")
+        self.assertEqual(popen.call_args.args[0], ["ros2", "run", "bno055_imu", "bnoneko"])
 
     def test_shutdown_closes_kiosk_before_backend_dependencies(self):
         startup = Startup(self.workspace, self.workspace, Mock(), SimpleNamespace())

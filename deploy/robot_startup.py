@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import math
 import os
 from pathlib import Path
 import signal
@@ -17,8 +18,9 @@ CAMERA_INFO = {role: f"/{role}_camera/depth/camera_info" for role in ("front", "
 RGB = "/ai_camera/color/image_raw"
 OBSTACLE = {"front": "/scan_obstacles", "rear": "/rear_scan_obstacle"}
 TRACKING = "/yolo/tracking"
-POSE = "/pose/image_debug"
+POSE = "/pose/wave_detected"
 STATUS = "/robot_status"
+IMU = "/imu/data"
 
 # Hardware and application nodes which must not be duplicated by this session.
 OWNED_NODE_NAMES = {
@@ -71,6 +73,8 @@ class Readiness:
         from rclpy.qos import qos_profile_sensor_data
         from robot_interfaces.msg import RobotStatus
         from sensor_msgs.msg import CameraInfo, Image, LaserScan
+        from sensor_msgs.msg import Imu
+        from std_msgs.msg import Bool
         from yolo_msgs.msg import DetectionArray
         import rclpy
 
@@ -78,9 +82,24 @@ class Readiness:
         self.spin = rclpy.spin_once
         self.types = {
             **{topic: (Image, lambda msg: msg.width > 0 and msg.height > 0 and bool(msg.data))
-               for topic in (*DEPTH.values(), RGB, POSE)},
+               for topic in (*DEPTH.values(), RGB)},
+            POSE: (Bool, lambda _: True),
             **{topic: (CameraInfo, lambda msg: msg.width > 0 and msg.height > 0)
                for topic in CAMERA_INFO.values()},
+            IMU: (Imu, lambda msg: (
+                msg.header.frame_id == "imu_link"
+                and all(math.isfinite(value) for value in (
+                    msg.orientation.w, msg.orientation.x,
+                    msg.orientation.y, msg.orientation.z,
+                    msg.angular_velocity.x, msg.angular_velocity.y,
+                    msg.angular_velocity.z, msg.linear_acceleration.x,
+                    msg.linear_acceleration.y, msg.linear_acceleration.z,
+                ))
+                and math.sqrt(
+                    msg.orientation.w ** 2 + msg.orientation.x ** 2
+                    + msg.orientation.y ** 2 + msg.orientation.z ** 2
+                ) > 0.5
+            )),
             **{topic: (LaserScan, lambda msg: bool(msg.ranges))
                for topic in ("/scan", *OBSTACLE.values())},
             "/odom": (Odometry, lambda msg: bool(msg.header.frame_id and msg.child_frame_id)),
@@ -146,11 +165,9 @@ class Startup:
     def should_stop(self):
         return self.stopping or self.stop_file.exists()
 
-    def launch(self, stage, package, filename, **arguments):
+    def spawn(self, stage, command):
         if self.should_stop():
             return None
-        command = ["ros2", "launch", package, filename]
-        command.extend(f"{key}:={value}" for key, value in arguments.items())
         log_file = self.logs / f"{stage}.log"
         env = {**os.environ, **self.serial_ports, "SOUTA_STARTUP_STOP_FILE": str(self.stop_file)}
         if stage in {"yolo", "pose"}:
@@ -166,15 +183,24 @@ class Startup:
         report("START", f"{stage}; log {log_file}")
         return process
 
+    def launch(self, stage, package, filename, **arguments):
+        command = ["ros2", "launch", package, filename]
+        command.extend(f"{key}:={value}" for key, value in arguments.items())
+        return self.spawn(stage, command)
+
+    def launch_executable(self, stage, package, executable):
+        return self.spawn(stage, ["ros2", "run", package, executable])
+
     def stop(self, stage):
         process = self.children.pop(stage, None)
         if process is not None:
             stop_group(process)
             report("STOP", stage)
 
-    def launch_ready(self, stage, package, filename, topics, **arguments):
+    def launch_ready(self, stage, package, filename, topics, *, executable=False, **arguments):
         self.readiness.watch(topics)
-        process = self.launch(stage, package, filename, **arguments)
+        process = (self.launch_executable(stage, package, filename) if executable
+                   else self.launch(stage, package, filename, **arguments))
         if process is None:
             return set()
         deadline = time.monotonic() + self.args.timeout
@@ -204,13 +230,24 @@ class Startup:
             report("SKIP", "Kiosk: headless or display unavailable.")
 
         if lidar:
-            self.launch_ready(
+            lidar_ready = self.launch_ready(
                 "lidar", "layer1_bringup", "layer1.launch.py", ["/scan", "/odom"],
                 sensor_only="true", enable_imu="false", enable_lidar="true",
                 lidar_port=lidar["path"], rf2o_odom_topic="/odom",
             )
+            if lidar_ready:
+                self.dependencies["lidar"] = lidar_ready
         else:
             report("SKIP", "LiDAR and RF2O odometry: no verified LiDAR port.")
+
+        if self.args.enable_imu:
+            imu_ready = self.launch_ready(
+                "imu", "bno055_imu", "bnoneko", [IMU], executable=True,
+            )
+            if imu_ready:
+                self.dependencies["imu"] = imu_ready
+        else:
+            report("SKIP", "BNO055 IMU: pass --enable-imu to probe I2C and require /imu/data.")
 
         present = cameras.get("present", {})
         inputs = []
@@ -228,6 +265,8 @@ class Startup:
                 **{f"enable_{role}": enabled(role in present) for role in CAMERA_ROLES},
                 enable_ai_rgb=enabled(bool(cameras.get("rgb"))), strict_rgb_identity="true",
             )
+            if ready_cameras:
+                self.dependencies["cameras"] = ready_cameras
 
         for role, filename in (("front", "cam_truoc.yaml"), ("rear", "cam_sau.yaml")):
             config = self.workspace / "my_map" / filename
@@ -267,10 +306,12 @@ class Startup:
         else:
             report("SKIP", "YOLO and RTMPose: verified RGB data or local TensorRT engine missing.")
 
-        self.launch_ready(
+        backend_ready = self.launch_ready(
             "backend", "robot_bringup", "backend.launch.py", [STATUS],
             enable_mission="false",
         )
+        if backend_ready:
+            self.dependencies["backend"] = backend_ready
         has_drive = "Hoverboard held offline by M3" if esp else "no verified ESP/drive device"
         report("LOCKED", f"Navigation not ready: {has_drive}. Base controller and mission services are offline.")
 
@@ -304,6 +345,7 @@ class Startup:
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true", help="Run the stack without the touchscreen kiosk.")
+    parser.add_argument("--enable-imu", action="store_true", help="Start BNO055 and require live /imu/data.")
     parser.add_argument("--check", action="store_true", help="Probe identities and exit without launching nodes.")
     parser.add_argument("--timeout", type=float, default=18, help="Readiness timeout in seconds per launch.")
     parser.add_argument("--esp-port", help="Optional stable ESP or Hoverboard serial alias or by-id/by-path link.")
