@@ -27,75 +27,125 @@ Changes applied in Milestone 1:
 - Retained `src/ros2_astra_camera` consistently in both `.gitmodules` and git index.
 - Added `/.deploy/` to `.gitignore`.
 
-Verification: `git submodule status` exits `0` (`-67bef93790c40783cfcd0e768c3219f1323e101b src/ros2_astra_camera`).
+The Phase 2 baseline `0304603` pins Astra upstream at
+`f7e71d9ce806e788cb48d8580aac2c778fba4214`. A recursive submodule
+checkout can fetch this pin from Orbbec.
 
-## 3. Edge Cases & Safety Guarantees
+## 3. Recovery and selection
 
-- **A → B (fail) → C:** Diff is always computed from `LAST_GOOD_COMMIT` (**A**), never from `HEAD` (**B**).
-- **C reverts B (`diff(A, C)` empty after failed B):** Update does **not** skip build; it rebuilds `FAILED_PACKAGES` (or full-build if empty) to clear partial artifacts.
-- **After build failure:** Workspace is marked `failed` (degraded). We do **not** claim the previous version is still usable with in-place `--symlink-install` until `rollback.sh` or a subsequent `update.sh` passes verification.
-- **No destructive automation:** Never runs `git reset --hard`, never deletes local config/maps/models/secrets, never upgrades JetPack/CUDA/TensorRT, never kills or restarts robot processes.
-- **Documentation vs runtime `.md`:** `.md` files under `rag_docs/`, `config/`, `my_map/`, `audio/`, `souta_robot/`, `maps/` trigger builds; top-level/docs `.md` skip builds.
-- **Deleted/renamed paths under `src/`:** Checked via `git diff --name-only --diff-filter=DR` **before** fast-forwarding (works accurately in `--dry-run`) and triggers full-build fallback.
+- Updates select changed packages and their downstream packages for both build
+  and validation. CMakeLists.txt is a build input. The manifest declares the
+  dependency from `robot_mission_control` to `robot_interfaces` and from
+  `robot_bringup` to `robot_mission_control`.
+- A no-op or documentation-only update preserves the previous rollback point.
+  To deploy an ancestor commit, use rollback. Update requires a fast-forward.
+- Before a recovery from a failed/interrupted build or a change that removes
+  source files, the deployment moves the standard generated `build/` and
+  `install/` trees to a unique directory under `.deploy/artifacts.*`.
+  Rollback uses the same procedure. The archive stays on disk for diagnosis.
+  Allow enough space for the new build. This procedure assumes the standard
+  colcon output paths.
+- Recovery builds from clean outputs, including when C reverts B back to A.
+  State remains degraded until build and the requested validation succeed.
+  The runtime is unverified while the state is degraded.
+- Update and rollback hold the same exclusive lock. Rollback reads state
+  after acquiring the lock. A daemon or robot process is never started by
+  these commands.
+- Dry-run computes the plan and leaves checked-out source, generated artifacts
+  and deployment state unchanged. It may fetch remote-tracking refs and use
+  the deployment lock.
 
-## 4. Test Matrix & Status
+## 4. Phase 2 acceptance at baseline `0304603`
 
-### Automated PC Tests (`./deploy/tests/test_deploy.sh` — isolated temp git repo + mock `colcon`)
-**Result: 24 passed, 0 failed.**
+### Evidence and corrections
 
-Covered:
-- Initial update full-build fallback; no-op skip; doc-only skip
-- Runtime `rag_docs/*.md` triggers selective build of `robot_ui`
-- `dir != pkg_name` (`src/HandWaveDetection_Pose` → `hand_wave_detection`) via `colcon list`
-- ROS interface change (`robot_interfaces/msg/Status.msg`) triggers `--packages-above robot_interfaces`
-- `--dry-run` leaves HEAD and state untouched
-- Build failure marks `failed`, preserves `LAST_GOOD_COMMIT=A`
-- `A → B (fail) → C (reverts B)` forces rebuild instead of skipping
-- Dependency change and deleted file under `src/` trigger full-build fallback
-- `rollback.sh` restores previous good commit and rebuilds cleanly
-- Dirty working tree, concurrent `flock`, and fetch failure exit non-zero without mutating workspace
-- Untracked `config/llm.local.env`, `my_map/robot.yaml`, `*.engine` preserved untouched
+| Command or fixture | Evidence | Correction and retest |
+| --- | --- | --- |
+| `bash deploy/tests/test_deploy.sh` at baseline | 24 assertions passed. Added assertions reproduced five failures. | Expanded suite passed 41 assertions on PC. |
+| Change `CMakeLists.txt` then run `update.sh --dry-run` | The baseline planned a documentation skip. | Classifier treats CMakeLists.txt as a build input. Retest selected its package. |
+| Selective update of a ROS interface | Baseline built downstream but ran tests only for the changed package. A failing test command could be masked by the later result command. | Test selection uses `--packages-above`, and a nonzero test command preserves the degraded state. Real PC fixture rebuilt the C++ consumer and passed its CTest. |
+| Run a no-op after deploying source | Baseline overwrote the rollback point. | No-op and docs-only skip preserve the previous point. Baseline ancestor targets now fail with guidance to use rollback. |
+| Inject C++ failure B, then revert B in C | Last good stayed at A; stale content can remain in a colcon workspace that reuses its install tree. | Recovery archives generated outputs, builds C from clean outputs, and verifies the executable. Real PC fixture also confirmed that removed and renamed packages leave the active install tree. |
+| Hold the lock or interrupt a build | Concurrent update is blocked. A terminated update leaves degraded state. First Orin fixture run signaled the process group and observed `failed` before the interrupt handler could finish. | The synchronized TERM fixture signals the update process and releases its mock builder, preserving the logger. PC retest recorded `interrupted`; both degraded states force full recovery. |
+| Update and roll back a Git submodule in a fixture | Local bare remotes serve two pinned revisions. | The pinned SHA changed on update and returned to the original SHA after rollback. |
+| PC product graph, `colcon list --base-paths src --names-only --packages-above robot_interfaces` | Eight packages, including mission control and bringup. | The two missing dependency declarations are now part of the graph. |
 
-### Real Workspace Read-Only Checks on PC
-- `git submodule status`: **PASS** (exit 0)
-- `colcon list --base-paths src`: **PASS** (27 packages discovered)
-- `./deploy/status.sh`: **PASS** (exit 0, `Submodules: OK`)
+### PC benchmark
 
-### Not Yet Tested (Must NOT be marked PASS)
-- **Live `colcon build` baseline benchmark** (incremental `colcon build --symlink-install` vs selective `--packages-above`): **NOT TESTED** in this environment because `/opt/ros/humble/setup.bash` is absent inside the sandbox.
-- **Active robot process guard with real running ROS nodes**: **NOT TESTED** on Jetson.
-- **Hardware / Jetson Orin Nano end-to-end deployment**: **NOT TESTED**.
-- **Real robot operational test after rollback**: **NOT TESTED**.
+Using real ROS Humble and colcon in a warmed eight-package fixture with two
+workers, the median of three interleaved runs was 1.70 s selective (one
+package) and 2.14 s normal incremental (eight packages). Samples were
+1.71/1.69/1.70 s and 2.13/2.14/2.16 s respectively. An independent repeat
+measured medians of 1.75 s and 2.13 s. An earlier exploratory run had a
+60.97 s selective outlier. The final portable runner also saw roughly
+30 s stalls in both modes (selective median 30.53 s, normal median 2.76 s).
+PC results therefore show the package-count reduction and timing variance.
+Use the Orin product benchmark for the target-platform timing comparison.
 
-## 5. Known Risks & Limitations
+### Reproduction
 
-- `robot_mission_control` and `robot_bringup` do not declare `robot_interfaces` in `package.xml`, so `colcon --packages-above robot_interfaces` relies on Python runtime imports rather than rebuilding those packages explicitly.
-- In-place `--packages-above` does not remove stale `install/<deleted_pkg>` artifacts automatically when a package is deleted; inspect `install/` after full-build fallback if a package is removed.
-- Phase 1 (`deploy/setup.sh`) must be accepted on Jetson before deploying Phase 2.
+Run these from the tested revision on a host with ROS 2 Humble sourced:
 
-## 6. Jetson Orin Nano Acceptance Guide
+```bash
+bash deploy/tests/test_deploy.sh
+bash deploy/tests/test_deploy_colcon.sh
+```
 
-1. Confirm Phase 1 first:
-   ```bash
-   ./deploy/setup.sh --dry-run --skip-sim --skip-opencv-pip
-   ```
-2. Switch to `deployment/native-v1` and verify submodules & status:
-   ```bash
-   git fetch origin && git checkout deployment/native-v1
-   git submodule status
-   ./deploy/status.sh
-   ```
-3. Run baseline incremental build benchmark (record wall time):
-   ```bash
-   source /opt/ros/humble/setup.bash
-   time colcon build --symlink-install
-   ```
-4. Test dry-run & initial tracked deployment:
-   ```bash
-   ./deploy/update.sh --dry-run
-   ./deploy/update.sh --no-test
-   ./deploy/status.sh
-   ```
-5. Verify selective build on a harmless single-package commit vs plain incremental `colcon build --symlink-install`, and confirm `config/llm.local.env`, `my_map/`, and `*.engine` remain intact.
-6. Test rollback dry-run (`./deploy/rollback.sh --dry-run`) and verified rollback (`./deploy/rollback.sh`).
-7. Do **not** merge into `main` until Jetson acceptance completes.
+The fixtures use temporary bare remotes, isolated working trees and dummy
+local config, maps and models. The real colcon fixture runs compiled
+interface consumers and CTest without starting robot nodes. The product
+Orin checkout uses colcon defaults that skip `rviz_imu_plugin` and
+`imu_tools`, matching the Phase 1 headless build. Rollback targets stay at
+or after `0304603`, whose Astra gitlink can be fetched from Orbbec.
+
+### Orin product benchmark and deployment
+
+The isolated product checkout `~/souta-parent-accept.x60eB1` advanced from
+`0304603` to the Phase 2 test revision `2b8a46e`. It retained Astra
+`f7e71d9`. The initial tracked deployment built 27 packages. A no-op and
+a documentation-only commit skipped building. Updating
+`robot_mission_control` in a local test branch built two packages, including
+`robot_bringup`. Dry-run preserved checked-out HEAD. The Orin mock suite
+passed all 41 assertions on the synchronized rerun.
+
+| Warm steady-state build | Packages | Wall-clock samples | Median |
+| --- | ---: | --- | ---: |
+| `colcon build --symlink-install` | 27 | 34.92 s, 34.94 s, 35.25 s | 34.94 s |
+| Same command with `--packages-above robot_mission_control` | 2 | 9.57 s, 9.73 s, 9.46 s | 9.57 s |
+
+The six runs were interleaved on the same checkout, with matching headless
+colcon defaults and two package workers. Timing used Python's monotonic
+clock because the Orin image lacked `/usr/bin/time`. The measured median
+was about 73% lower for this package selection. This is a build-only
+comparison with warm artifacts, before the rollback rebuilt from scratch.
+
+The expanded fixture passed on both PC and Orin with real ROS/colcon.
+Both runs compiled the C++ consumer after its interface changed, detected
+the deliberately broken C++ build, rebuilt the revert from clean
+outputs, exercised package addition, deletion and rename, and completed
+a rollback with CTest validation. The config, map and model checksums
+matched on both fixture runs. Network failure, concurrent lock and
+submodule pointer changes used controlled Git or process fixtures.
+
+### Product rollback and integrity
+
+Rollback from isolated commit `7a6e003` to `2b8a46e` checked out the
+same Astra pin and rebuilt 27 packages from clean outputs in 7m55s.
+The product command used `--no-test` with a separate headless
+`deploy/validate.sh --skip-sim --jetson --strict-gpu` check, which returned
+34 PASS, 5 WARN, 0 FAIL. The fixture runs kept colcon test enabled.
+The product's dummy LLM env file accounts for one fewer validator warning
+than Phase 1. Its contents were not used to start a service.
+
+Final `deploy/status.sh` showed a clean detached checkout, free lock,
+Astra at its pin and state `ok`. APT and pip inventories matched in clean
+SSH shells. The first post-build pip comparison used a ROS-sourced shell,
+which changed Python package discovery. The clean-shell repeat compared
+the same environment as the baseline and passed. Checksums of 100 files
+in the operational checkout and four local config/map/model paths in the
+test checkout matched. No robot nodes or motors were started.
+
+**Phase 2 headless acceptance PASS.** The PC and Orin test fixtures
+verified recovery under real compiler failure and mock interruption.
+Physical robot operation after rollback remains outside headless scope.
+Phase 3 has not started.

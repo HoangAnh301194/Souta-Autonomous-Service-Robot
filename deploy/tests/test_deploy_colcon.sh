@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -eo pipefail
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+repo="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 source /opt/ros/humble/setup.bash
 export MAKEFLAGS=-j2 CMAKE_BUILD_PARALLEL_LEVEL=2
 root=$(mktemp -d)
@@ -88,8 +88,8 @@ for pair in 1 2 3; do
     for scope in "${order[@]}"; do
         flags=()
         if [[ "$scope" == selective ]]; then flags=(--packages-above acceptance_python); fi
-        /usr/bin/time -f "BENCHMARK $pair $scope %e seconds" -o "$root/time" \
-            colcon build --symlink-install --parallel-workers 2 --event-handlers desktop_notification- "${flags[@]}" >"$root/bench.log" 2>&1
+        TIMEFORMAT="BENCHMARK $pair $scope %3R seconds"
+        { time colcon build --symlink-install --parallel-workers 2 --event-handlers desktop_notification- "${flags[@]}" >"$root/bench.log" 2>&1; } 2>"$root/time"
         cat "$root/time"
         grep -E 'Summary:' "$root/bench.log"
     done
