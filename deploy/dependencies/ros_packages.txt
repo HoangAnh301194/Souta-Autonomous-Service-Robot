@@ -1,6 +1,5 @@
 # --- Core & Build ---
 ros-humble-ament-cmake
-ros-humble-cmake-modules
 ros-humble-rosidl-default-generators
 ros-humble-rosidl-default-runtime
 ros-humble-pluginlib

@@ -7,7 +7,6 @@ pkg-config
 python3-pip
 python3-rosdep
 python3-colcon-common-extensions
-python3-vcstool
 
 # Python system packages compatible with ROS 2 Humble
 python3-numpy
@@ -33,7 +32,6 @@ libusb-1.0-0-dev
 libgoogle-glog-dev
 libgflags-dev
 libopenni2-dev
-portaudio19-dev
 alsa-utils
 pulseaudio-utils
 mpv

@@ -5,7 +5,6 @@
   <description>Standalone Vosk wake-phrase baseline for the service robot; no Kiosk or ROS topic integration.</description>
   <maintainer email="orin@todo.todo">orin</maintainer>
   <license>MIT</license>
-  <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <test_depend>python3-pytest</test_depend>

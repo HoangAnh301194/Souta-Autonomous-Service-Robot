@@ -3,7 +3,7 @@
 - **Repository:** `HoangAnh301194/Souta-Autonomous-Service-Robot`
 - **Branch:** `feature/system-packaging`
 - **Reviewed base commit:** `78c6039`
-- **Status:** **READY FOR JETSON ACCEPTANCE** (PC checks complete; Jetson Orin checks **PENDING** hardware access)
+- **Status:** **PENDING**. See Section 6 for headless Orin results and the Astra fresh-clone blocker.
 
 ---
 
@@ -50,7 +50,7 @@ When executed **without** `--dry-run` or `--validate-only`, `deploy/setup.sh` ma
 
 ---
 
-## 4. Test Results (Executed Honestly on PC Sandbox)
+## 4. Historical PC Sandbox Results
 
 Environment tested: `Ubuntu 22.04.5 LTS`, `x86_64`, Python `3.10.12`, no `/opt/ros/humble/setup.bash`, not Jetson.
 
@@ -66,7 +66,7 @@ Environment tested: `Ubuntu 22.04.5 LTS`, `x86_64`, Python `3.10.12`, no `/opt/r
 
 ---
 
-## 5. Jetson Orin Baseline Capture & Acceptance Guide
+## 5. Original Jetson Orin Baseline Guide
 
 Run these commands on the actual **Jetson Orin** (read-only first):
 
@@ -115,3 +115,62 @@ Verify:
 - [ ] `./deploy/setup.sh --skip-sim` succeeds twice (idempotency verified) without changing `torch`, `cv2` (GStreamer), `tensorrt`, `onnxruntime-gpu`, or `numpy<2`.
 - [ ] `./deploy/validate.sh --skip-sim --jetson --strict-gpu` exits `0` (all required checks PASS).
 - [ ] Confirm robot was NOT auto-launched during setup/validation.
+
+## 6. Orin Nano headless acceptance at `8f42085`
+
+The isolated checkout is `~/souta-phase1.dQsr78` on `feature/system-packaging`.
+The test baseline was `8f42085` plus the Phase 1 fixes described below.
+The operational `~/ros2_ws` remains on `simulator_interface_lord` with its
+four existing local edits. All tests in this section use headless execution.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Baseline and approved APT transaction | PASS | Ubuntu 22.04.5, ROS 2 Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0. APT added only `python3-rosdep` and `python3-rosdep-modules` at 0.27.0-1, with zero upgrades or removals. |
+| RF2O and rosdep metadata | PASS | Removed unused `cmake_modules` declarations. RF2O already declares the `eigen3_cmake_module` used by CMake. Dropped unresolved `rclpy_action` and `ament_python` dependency keys while retaining `rclpy` and the Python build type. The unused controller test-node dependency was removed. The final rosdep simulation proposed zero transactions. |
+| Dependency setup rerun | PASS | Two runs with `--skip-pip --no-build --no-validate` completed. No additional APT or pip transaction occurred. Build and validation ran separately. |
+| ARM64 build and post-build validation | PASS for headless scope | 27 packages built in 7m58s and all 27 resolved from the isolated overlay. The sllidar SDK emitted compiler warnings. Validator exited 0 with 33 PASS, 6 WARN, 0 FAIL. |
+| OpenCV and cv_bridge | PASS for headless scope | BGR8 round trip succeeded. OpenCV 4.14.0 has V4L2 available. Astra depth uses OpenNI and ROS image messages. GStreamer is an optional preferred path for AI RGB with V4L2 fallback. |
+| RTMPose CPU on sample image | PASS | Project-configured OpenMMLab RTMPose-S model with the project's `BatchedRTMPose` wrapper, using `CPUExecutionProvider`. Output had finite keypoints and scores with shapes `(1, 17, 2)` and `(1, 17)`. |
+| YOLO TensorRT on sample image | PASS | Existing `yolo11n.engine` ran with Ultralytics 8.4.96 and `TensorRTBackend` on `cuda:0`, returning four finite detections. TensorRT warned that the plan was generated on a different device model. |
+| Astra exact revision in acceptance checkout | PASS | Recovered `67bef93790c40783cfcd0e768c3219f1323e101b` from the existing workspace Git object store and checked out that exact gitlink in the isolated workspace. |
+| Astra reproducibility from fresh clone | FAIL | The declared Orbbec upstream returned `upload-pack: not our ref` for the same SHA from a fresh clone. A durable remote that serves the pinned commit is required for repeatable deployment. |
+| Peripheral checks | DEFERRED TO PHASE 3/4 | Astra live RGB/depth, V4L2 frame capture and performance, camera pairing, physical audio I/O, touchscreen, motor and navigation. No robot launch or motor actuation was performed. |
+
+The model archive matches the URL in `src/HandWaveDetection_Pose/config.yaml`.
+The provisioned ONNX file SHA-256 is
+`9aeb635b83f86aea45cf45d85798f7eba1a162de8e0d721c44e54fe5eebaf47d`.
+The sample is the Ultralytics `bus.jpg` image, with a hand-selected person crop
+for the RTMPose smoke test. The engine SHA-256 is
+`c5e07355b509dde51ebe340561113f8c094289338a7e913c42319d42c1c0dfcb`.
+
+To repeat the dependency and build checks in the isolated checkout with the
+Astra Git object available:
+
+```bash
+source /opt/ros/humble/setup.bash
+source deploy/dependencies/jetson_versions.env
+rosdep install --simulate --from-paths src --ignore-src --rosdistro humble \
+  --skip-keys "$ROSDEP_SKIP_KEYS $ROSDEP_SIM_SKIP_KEYS"
+bash deploy/setup.sh --skip-sim --skip-pip --no-build --no-validate
+CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --symlink-install --parallel-workers 2 \
+  --packages-skip $COLCON_SIM_SKIP_PACKAGES
+bash deploy/validate.sh --skip-sim --jetson --strict-gpu
+```
+
+`--skip-pip` preserves the provisioned Python stack. The existing
+OpenCV/NumPy and TensorFlow/protobuf metadata conflicts are still present.
+The headless imports and inference exercised here succeeded with those versions.
+The six validator warnings cover optional GStreamer and ONNX GPU support,
+two local env files, 9router, and the alternate YOLO `.pt` model. The
+TensorRT engine and RTMPose ONNX model were both present in the test checkout.
+PortAudio development headers and vcstool were deferred. Config and local
+assets stayed in the operational workspace, apart from the acceptance
+checkout's read-only symlink to the existing TensorRT engine.
+
+For the AI smoke tests, use `https://ultralytics.com/images/bus.jpg` in a
+temporary directory. Extract the single ONNX payload from the RTMPose
+archive configured in the repository and verify the hash above. Call
+`BatchedRTMPose(onnx_path=..., device="cpu")` with the decoded BGR image
+and person box `[[50, 390, 230, 900]]`. For YOLO use
+`YOLO(engine_path, task="detect").predict(image, device="cuda:0")`.
+Check the reported backend and finite output arrays.

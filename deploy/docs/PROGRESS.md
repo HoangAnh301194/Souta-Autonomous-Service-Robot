@@ -1,14 +1,15 @@
 # SOUTA deployment acceptance
 
 - Phase 1 in progress. Phase 2 pending Phase 1 sign-off.
-- Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `da9be61`. The existing `~/ros2_ws` remains on `simulator_interface_lord` with four local edits.
-- PASS: SSH, baseline capture, fast-forward pull, submodule metadata check, and setup dry-run. Astra is declared but uninitialized. Laser filters has no orphaned gitlink at this commit.
-- Phase 1 PENDING: validation reported 17 PASS, 22 WARN, 0 FAIL. The clean checkout lacks an overlay and local assets. rosdep is absent. OpenCV lacks GStreamer and ONNX Runtime exposes only CPU and Azure providers. The strict validator currently reports the missing GPU provider as WARN. Pip reports OpenCV/NumPy and TensorFlow/protobuf conflicts.
+- Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
-- Blockers: confirm physical robot is stopped and approve system changes. GPU dependencies need a separate remediation plan before acceptance. Direct script execution fails on the clone; preflight used Bash explicitly.
-- Next: audit preflight defects, verify apt and rosdep plan, then run setup/build twice after approval. Logs on the development host: `/tmp/souta-orin-baseline.log`, `/tmp/souta-orin-phase1.log`, and `/tmp/souta-orin-preflight.log`.
+- PASS: approved rosdep APT transaction (two packages, zero upgrades/removals), final rosdep simulation (no transactions), and two isolated dependency setup runs with `--skip-pip --no-build --no-validate`. ARM64 build and validation run separately.
+- PASS: cv_bridge BGR8 round trip; OpenCV V4L2 backend; RTMPose-S on ONNX Runtime CPU; YOLO TensorRT on CUDA (four detections on the sample). Installed NumPy, OpenCV, torch, TensorRT, ONNX Runtime and Ultralytics versions match baseline. The existing pip metadata conflicts remain.
+- FAIL: Astra fresh-clone reproduction. Orbbec rejected the pinned SHA `67bef93` on both attempts. The isolated checkout builds with that exact Git object recovered from the active workspace. A durable source for the pin remains open.
+- DEFERRED TO PHASE 3/4: all peripheral and physical safety checks. SSH showed no matching robot process/service or holder of the hoverboard serial port. No robot launch or motor action was performed.
+- PASS: 27 packages built on ARM64 in 7m58s and all 27 resolved from the isolated overlay; final validator exited 0 with 33 PASS, 6 WARN, 0 FAIL. Phase 1 stays pending Astra reproducibility. Phase 2 waits for Phase 1 sign-off. Logs: `/tmp/souta-orin-rosdep-apt.log`, `/tmp/souta-orin-setup-repeat.log`, `/tmp/souta-orin-build.log`, `/tmp/souta-orin-yolo.log`, `/tmp/souta-orin-ai-headless.log`, `/tmp/souta-orin-astra-repro.log`.
 
-## Phase 1 checklist (11/25)
+## Phase 1 checklist (23/25)
 
 ### Git & Baseline
 
@@ -22,30 +23,30 @@
 
 ### Pre-install
 
-- [ ] Xác minh robot đã dừng an toàn
+- [ ] Xác minh robot đã dừng an toàn (physical check deferred to Phase 3/4)
 - [x] Kiểm tra Git submodule
 - [x] Chạy dry-run
 - [x] Chạy validation trước setup
 - [x] Review toàn bộ WARN/FAIL (overlay và 11 ROS package chưa có vì checkout chưa build; rosdep chưa cài; pin L4T còn trống; hai cảnh báo GPU; thiếu cấu hình LLM/voice, 9router và ba model trong checkout)
-- [ ] Xác nhận installation plan
+- [x] Xác nhận installation plan
 
 ### Installation
 
-- [ ] Cài đặt dependencies
-- [ ] Build workspace ARM64
-- [ ] Kiểm tra ROS package resolution
-- [ ] Kiểm tra Python runtime imports sau setup
-- [ ] Kiểm tra PyTorch CUDA sau setup
-- [ ] Kiểm tra TensorRT và OpenCV/GStreamer sau setup
+- [x] Cài đặt dependencies
+- [x] Build workspace ARM64
+- [x] Kiểm tra ROS package resolution
+- [x] Kiểm tra Python runtime imports sau setup
+- [x] Kiểm tra PyTorch CUDA sau setup
+- [x] Kiểm tra TensorRT và OpenCV/GStreamer sau setup (headless inference and V4L2 backend; live frame capture deferred)
 
 ### Acceptance
 
-- [ ] Chạy setup lần thứ hai
-- [ ] Đối chiếu baseline trước/sau
-- [ ] Bổ sung Jetson version pin
+- [x] Chạy setup lần thứ hai (dependency steps with preprovisioned pip; build separately)
+- [x] Đối chiếu baseline trước/sau
+- [x] Bổ sung Jetson version pin
 - [ ] Xác minh dữ liệu local không thay đổi
-- [ ] Cập nhật báo cáo nghiệm thu
-- [ ] Commit và push
+- [x] Cập nhật báo cáo nghiệm thu
+- [x] Commit và push
 
 ## Phase 2 checklist (0/28)
 

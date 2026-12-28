@@ -24,6 +24,7 @@ DRY_RUN=false
 SKIP_SIM=false
 SKIP_OPENCV_PIP=false
 JETSON_SAFE_PIP=false
+SKIP_PIP=false
 NO_BUILD=false
 NO_VALIDATE=false
 VALIDATE_ONLY=false
@@ -52,6 +53,7 @@ Options:
   --skip-sim         Skip simulation packages across apt, rosdep, and colcon build.
   --skip-opencv-pip  Do not install opencv-python via pip (enables safe constraint guard).
   --jetson-safe-pip  Force Jetson-safe pip mode (requirements-jetson.txt + --no-deps).
+  --skip-pip         Keep the provisioned Python environment unchanged.
   --no-build         Install dependencies only; skip colcon build.
   --no-validate      Skip post-install validation script.
   --validate-only    Run deploy/validate.sh only without modifying the system.
@@ -94,6 +96,9 @@ parse_args() {
                 ;;
             --jetson-safe-pip)
                 JETSON_SAFE_PIP=true
+                ;;
+            --skip-pip)
+                SKIP_PIP=true
                 ;;
             --no-build)
                 NO_BUILD=true
@@ -225,8 +230,11 @@ check_environment() {
         check_version_pin "JetPack L4T" "${l4t_major}" "${EXPECTED_JETPACK_L4T_MAJOR}"
 
         local cuda_ver=""
-        if command -v nvcc >/dev/null 2>&1; then
-            cuda_ver="$(nvcc --version | grep -oE 'release [0-9]+\.[0-9]+' | awk '{print $2}' || true)"
+        local nvcc_bin
+        nvcc_bin="$(command -v nvcc || true)"
+        nvcc_bin="${nvcc_bin:-/usr/local/cuda/bin/nvcc}"
+        if [[ -x "${nvcc_bin}" ]]; then
+            cuda_ver="$("${nvcc_bin}" --version | grep -oE 'release [0-9]+\.[0-9]+' | awk '{print $2}' || true)"
         fi
         check_version_pin "CUDA" "${cuda_ver}" "${EXPECTED_CUDA_MAJOR}"
 
@@ -601,7 +609,11 @@ main() {
     install_missing_apt_packages "${APT_LIST}" "apt" false
     install_missing_apt_packages "${ROS_LIST}" "ROS 2" "${SKIP_SIM}"
     run_rosdep
-    install_pip_dependencies
+    if [[ "${SKIP_PIP}" == true ]]; then
+        log_info "Keeping the provisioned Python environment (--skip-pip)."
+    else
+        install_pip_dependencies
+    fi
     build_workspace
     run_validation
     print_next_steps

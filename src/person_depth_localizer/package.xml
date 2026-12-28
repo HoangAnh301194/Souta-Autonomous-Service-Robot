@@ -5,7 +5,6 @@
   <description>Uncalibrated RGB/Depth person localization preview for TF2 and RViz integration tests; not for navigation.</description>
   <maintainer email="hoanganh94ptit2k5@gmail.com">Robotics project</maintainer>
   <license>Apache-2.0</license>
-  <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>cv_bridge</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
