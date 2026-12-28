@@ -6,7 +6,7 @@ description: Quy chuẩn quản lý Git, commit message và quy trình làm vi�
 # QUY CHUẨN GIT VÀ QUẢN LÝ NHÁNH WORKSPACE
 
 ## 1. Môi trường và Nhánh làm việc
-- **Nhánh làm việc chính hiện tại:** Mọi chỉnh sửa và commit hiện tại tập trung trên nhánh local `simulator_interface`.
+- **Nhánh làm việc chính hiện tại:** Mọi chỉnh sửa và commit hiện tại tập trung trên nhánh local `main` (đồng bộ với `origin/main`; nhánh `main` cũ đã được lưu tại `origin/legacy-main`).
 - **Nguyên tắc Remote:**
   - **Tuyệt đối không tự ý push lên remote origin** trừ khi có chỉ định rõ ràng từ người dùng.
   - Khi người dùng yêu cầu push, đảm bảo đã kiểm tra trạng thái branch tracking và không làm ảnh hưởng đến các nhánh khác.
