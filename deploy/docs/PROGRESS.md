@@ -1,11 +1,11 @@
 # SOUTA deployment acceptance
 
 - Phase 1 in progress. Phase 2 pending Phase 1 sign-off.
-- Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085`. Existing `~/ros2_ws` retains its branch and local edits.
+- Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
 - PASS: approved rosdep APT transaction (two packages, zero upgrades/removals), final rosdep simulation (no transactions), and two isolated dependency setup runs with `--skip-pip --no-build --no-validate`. ARM64 build and validation run separately.
 - PASS: cv_bridge BGR8 round trip; OpenCV V4L2 backend; RTMPose-S on ONNX Runtime CPU; YOLO TensorRT on CUDA (four detections on the sample). Installed NumPy, OpenCV, torch, TensorRT, ONNX Runtime and Ultralytics versions match baseline. The existing pip metadata conflicts remain.
-- FAIL: Astra fresh-clone reproduction. Orbbec rejected the pinned SHA `67bef93` on both attempts. The isolated checkout builds with that exact Git object recovered from the active workspace. A durable source for the pin remains open.
+- FAIL: Astra fresh-clone reproduction. Orbbec rejected the pinned SHA `67bef93` on both attempts. The isolated checkout builds with that exact Git object recovered from the active workspace. A durable source for the pin remains open. Full SHA and 112-commit history verified with strict Git fsck. Mirror creation awaits approval and confirmation of redistribution rights for Orbbec code and SDK binaries. Six warnings and the preprovisioned `--skip-pip` scope are reviewed in the acceptance report.
 - DEFERRED TO PHASE 3/4: all peripheral and physical safety checks. SSH showed no matching robot process/service or holder of the hoverboard serial port. No robot launch or motor action was performed.
 - PASS: 27 packages built on ARM64 in 7m58s and all 27 resolved from the isolated overlay; final validator exited 0 with 33 PASS, 6 WARN, 0 FAIL. Phase 1 stays pending Astra reproducibility. Phase 2 waits for Phase 1 sign-off. Logs: `/tmp/souta-orin-rosdep-apt.log`, `/tmp/souta-orin-setup-repeat.log`, `/tmp/souta-orin-build.log`, `/tmp/souta-orin-yolo.log`, `/tmp/souta-orin-ai-headless.log`, `/tmp/souta-orin-astra-repro.log`.
 

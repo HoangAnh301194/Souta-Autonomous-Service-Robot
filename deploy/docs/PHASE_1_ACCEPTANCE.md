@@ -174,3 +174,46 @@ archive configured in the repository and verify the hash above. Call
 and person box `[[50, 390, 230, 900]]`. For YOLO use
 `YOLO(engine_path, task="detect").predict(image, device="cuda:0")`.
 Check the reported backend and finite output arrays.
+
+## 7. Astra mirror preflight
+
+The operational Orin checkout is at
+`67bef93790c40783cfcd0e768c3219f1323e101b`. Its tracked files match that
+commit and its Git history is complete. The pinned tree is
+`a059442d6bd9325da860d77f92774d648f51c73e`. The immediate parent is
+`f7e71d9ce806e788cb48d8580aac2c778fba4214`; the pin changes only
+`astra_camera/launch/astra_pro.launch.xml`. The pin has 112 reachable
+commits and no nested gitlinks. `git fsck --full --strict --no-reflogs`
+exited zero and reported one unrelated dangling commit.
+
+The pinned tree has no standalone LICENSE, COPYING, or NOTICE file.
+The camera manifest has a placeholder license, the messages manifest
+declares all copyrights reserved, and Orbbec driver file headers refer
+to a proprietary license agreement. Some OpenNI headers carry
+Apache-2.0 notices and some point-cloud files have permissive notices.
+The tree also includes OpenNI and Orbbec shared libraries for ARM,
+ARM64, and x64. Permission to mirror the full reachable history,
+including these binaries, remains unverified.
+
+Proposed destination is a private `HoangAnh301194/Souta-Astra-Camera-Driver`
+repository with read access for the Orin deployment identity. Once creation
+and redistribution rights are confirmed, publish a branch pointing directly
+at the pinned commit. Update only the URL in `.gitmodules`. Validate from
+a fresh clone and recursive submodule update and assert the gitlink and
+checked-out Astra SHA match. Keep the driver source and Git history intact.
+
+The six validation warnings remain classified as follows:
+
+| Warning | Disposition |
+| --- | --- |
+| OpenCV GStreamer unavailable | Optional RGB path in this scope. V4L2 backend and cv_bridge round trip verified. Live camera checks deferred to Phase 3/4. |
+| ONNX Runtime GPU provider unavailable | RTMPose uses CPU and passed sample inference. YOLO TensorRT was exercised separately on CUDA. |
+| Missing `config/llm.local.env` | Outside headless scope. Kiosk chat remains unverified. |
+| Missing `config/voice.local.env` | Outside headless scope. Voice flow remains unverified. |
+| 9router unavailable | Outside headless scope. LLM routing remains unverified. |
+| Missing `yolo11n.pt` | Alternate model format. The existing `.engine` passed sample inference. |
+
+`--skip-pip` validates dependency setup and runtime on the provisioned
+Orin Python stack. Clean Python provisioning, resolver compatibility and
+pip idempotency are outside this result. The existing OpenCV/NumPy and
+TensorFlow/protobuf metadata conflicts remain recorded.
