@@ -1,23 +1,59 @@
-> **Giao diện Kiosk mới (nhánh `simulator_interface`):** Idle Souta Robot → Home PTIT → Chat / Admin PIN. Xem [README_INTERFACE.md](README_INTERFACE.md) để biết luồng màn hình, biến môi trường và cách chạy.
+# Robot UI — Souta Autonomous Service Robot
 
-# Robot UI — Souta
+Giao diện tương tác người–robot (Human–Robot Interface) sử dụng PyQt5 và ROS 2 Humble, được phát triển cho robot dịch vụ tự hành Souta.
 
-Giao diện PyQt5 gồm **Home, Navigation, Chatbot (9router + RAG) & Voice Assistant**.
+**Repository:** Souta-Autonomous-Service-Robot  
+**Development branch:** `main`
 
-## 1. Chuẩn bị (sau khi cập nhật code)
+## 1. Main Features
 
-### Trên Jetson Orin (`~/ros2_ws`):
+- Idle Screen — Souta Robot.
+- Home Screen — PTIT.
+- AI Chatbot — 9router + LLM + RAG.
+- Voice Assistant — STT & TTS.
+- Admin Authentication.
+- Robot Status Monitoring.
+- Map Visualization & Nav2 Navigation Interface.
+
+## 2. System Requirements
+
+- Ubuntu 22.04.
+- ROS 2 Humble.
+- Python 3 và PyQt5.
+- Jetson Orin hoặc Laptop/PC.
+- 9router CLI hoặc Docker container đã được cấu hình.
+- Microphone và loa cho Voice Assistant.
+
+## 3. Update & Build
+
+Thực hiện sau khi clone repository hoặc cập nhật mã nguồn:
+
 ```bash
 cd ~/ros2_ws
+
 git fetch origin
-git checkout simulator_interface_lord  # (hoặc simulator_interface)
-git pull origin simulator_interface_lord
+git switch main
+git pull --ff-only origin main
+
 source /opt/ros/humble/setup.bash
-colcon build --packages-up-to robot_ui robot_system_monitor mo_hinh layer1_bringup --symlink-install
+
+colcon build --packages-up-to \
+    robot_ui \
+    robot_system_monitor \
+    mo_hinh \
+    layer1_bringup \
+    --symlink-install
+
 source install/setup.bash
 ```
 
-File cấu hình AI LLM: `config/llm.local.env` (tại thư mục workspace hoặc `~/ros2_ws/config/llm.local.env`):
+## 4. AI Configuration
+
+Tạo hoặc cập nhật file:
+
+```text
+config/llm.local.env
+```
 
 ```dotenv
 LLM_BASE_URL=http://127.0.0.1:20128/v1
@@ -25,51 +61,131 @@ LLM_API_KEY=your-api-key
 LLM_MODEL=your-model-id
 ```
 
-9router phải được **cài sẵn trên máy chạy Kiosk** (lệnh `9router`
-trong `PATH`, hoặc Docker container **đã tạo trước** tên `9router`).
-Kiosk sẽ **tự khởi động 9router nếu chưa chạy** và tự đọc file ENV.
+Kiosk hỗ trợ tự động đọc file ENV và khởi động 9router nếu API chưa hoạt động.
 
-## Chay guiv3
-```
-cd ~/ros2_ws && source /opt/ros/humble/setup.bash && source install/setup.bash
-cd src 
-python gui_v3.py
-```
-## 2. Khởi chạy Kiosk UI
+9router phải được cài đặt và cấu hình trước trên máy tính chạy Kiosk.
 
-### A. Trên Jetson Orin (Màn hình cảm ứng Robot thực tế):
-Mở toàn màn hình, ẩn con trỏ chuột, tối ưu chạm cảm ứng:
+Không commit file chứa API key lên GitHub.
+
+## 5. Quick Start
+
+### 5.1. Jetson Orin — Fullscreen Mode
+
 ```bash
-cd ~/ros2_ws && source /opt/ros/humble/setup.bash && source install/setup.bash
+cd ~/ros2_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
 ros2 launch robot_ui kiosk.launch.py
 ```
 
-### B. Trên máy tính phát triển (Dev / Laptop / PC):
-Mở dạng cửa sổ `1024x600`, hiện con trỏ chuột để thao tác:
+### 5.2. Laptop / PC — Development Mode
+
 ```bash
+cd ~/ros2_ws
+source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 launch robot_ui kiosk.launch.py windowed:=true hide_cursor:=false
+
+ros2 launch robot_ui kiosk.launch.py \
+    windowed:=true \
+    hide_cursor:=false
 ```
 
-Bật thêm log debug chi tiết:
+### 5.3. Debug Mode
+
 ```bash
-ros2 launch robot_ui kiosk.launch.py windowed:=true hide_cursor:=false debug:=true
+ros2 launch robot_ui kiosk.launch.py \
+    windowed:=true \
+    hide_cursor:=false \
+    debug:=true
 ```
 
-## 3. Các tính năng Voice & Chatbot mới
-- **Nút Micro phóng to 3 lần:** Nằm chính giữa, ngay phía trên thanh nhập câu hỏi với kích thước nút tròn $100\times 100\text{ px}$ (icon $84\times 84\text{ px}$) cùng hiệu ứng hào quang nhịp thở khi đang ghi âm.
-- **Tự động thử lại TTS (Auto Retry):** Tự động thử lại khi gặp lỗi mạng tạm thời hoặc `HTTP 502 Bad Gateway` từ upstream server (tối đa 2 lần, cách nhau 0.5s), đảm bảo không bị mất âm thanh câu trả lời.
-- **Log tương tác trực quan:** Log chi tiết toàn bộ trạng thái chuyển màn hình, transcript STT, câu trả lời LLM và tiến độ dẫn đường Nav2.
+### 5.4. Simulation Clock
 
-## 4. Dừng & Dọn dẹp tiến trình
-Để tắt nhanh Kiosk UI, 9router và dọn dẹp toàn bộ tiến trình ROS 2:
+Khi tích hợp với Gazebo:
+
 ```bash
-cd ~/ros2_ws && ./kill_all.sh
+ros2 launch robot_ui kiosk.launch.py \
+    windowed:=true \
+    hide_cursor:=false \
+    use_sim_time:=true
 ```
 
-Hoặc chỉ tắt riêng Kiosk & 9router:
+Tham số `use_sim_time` chỉ lựa chọn nguồn thời gian ROS 2, không tự khởi động Gazebo.
+
+## 6. Launch Arguments
+
+| Argument | Default | Description |
+|---|---|---|
+| `windowed` | `false` | Chế độ cửa sổ |
+| `hide_cursor` | `true` | Ẩn con trỏ chuột |
+| `debug` | `false` | Bật debug logging |
+| `use_sim_time` | `false` | Sử dụng thời gian mô phỏng |
+| `llm_env_file` | Auto detect | Đường dẫn file cấu hình LLM |
+| `auto_start_9router` | `true` | Cho phép tự khởi động 9router |
+| `router_command` | Empty / ENV | Lệnh tùy chỉnh khởi động 9router |
+
+## 7. Runtime Architecture
+
+`kiosk.launch.py` khởi động executable `robot_ui_kiosk`.
+
+Các chức năng chính của Kiosk:
+
+- Quản lý giao diện người dùng.
+- Quản lý tương tác Chatbot và Voice Assistant.
+- Kết nối dịch vụ LLM và RAG.
+- Hỗ trợ tự khởi động 9router.
+- Kết nối các ROS topic, service và action phục vụ giám sát và dẫn đường.
+
+Launch file không trực tiếp khởi động:
+
+- Gazebo Simulator.
+- Nav2 Stack.
+- Hardware Bringup.
+- Localization / SLAM.
+- Robot Backend.
+
+Các thành phần này cần được quản lý bởi các launcher hoặc cơ chế điều phối hệ thống tương ứng.
+
+### Current Limitation — Pre-launch Cleanup
+
+Phiên bản hiện tại thực hiện dọn dẹp tiến trình ROS 2 trước khi khởi động Kiosk.
+
+Quá trình này có thể dừng các node Nav2, LiDAR, odometry, localization và hardware bridge đang hoạt động.
+
+Không khởi động lại Kiosk trong khi robot đang thực hiện nhiệm vụ dẫn đường. Cần xử lý giới hạn này trước khi triển khai quy trình vận hành toàn hệ thống.
+
+## 8. Legacy GUI
+
+`gui_v3.py` là giao diện riêng phục vụ phát triển và kiểm thử.
+
+Không bắt buộc khởi động GUI này khi sử dụng Kiosk.
+
 ```bash
-pkill -9 -f "(robot_ui_kiosk|9router)"
+cd ~/ros2_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+python3 src/gui_v3.py
 ```
 
-Hướng dẫn AI/RAG chi tiết: [README_AI.md](robot_ui/kiosk/README_AI.md).
+## 9. Shutdown
+
+Để dừng Kiosk, sử dụng `Ctrl+C` tại terminal khởi chạy.
+
+Để dọn dẹp toàn bộ hệ thống khi cần thiết:
+
+```bash
+cd ~/ros2_ws
+./kill_all.sh
+```
+
+Chỉ sử dụng lệnh dọn dẹp toàn hệ thống khi robot đã dừng an toàn.
+
+## 10. Additional Documentation
+
+- [Kiosk Interface](README_INTERFACE.md)
+- [Voice & Chat Architecture](README_VOICE_CHAT.md)
+- [AI & RAG Configuration](robot_ui/kiosk/README_AI.md)
+- [Main Project Documentation](../../readme.md)
+
