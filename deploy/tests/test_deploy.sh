@@ -69,7 +69,10 @@ case "\${cmd}" in
     build)
         if [[ "\${MOCK_COLCON_BLOCK:-0}" == "1" ]]; then
             touch "${dir}/building"
-            sleep 30
+            for attempt in {1..300}; do
+                [[ ! -f "${dir}/release-build" ]] || break
+                sleep 0.1
+            done
         fi
         if [[ "\${MOCK_COLCON_FAIL:-0}" == "1" ]]; then
             echo "mock build failed" >&2
@@ -300,7 +303,7 @@ initial="$(git -C "${WS_FIX}" rev-parse HEAD)"
 commit_to_origin 'interrupted build' 'echo "# pending" >> "${clone}/src/robot_ui/robot_ui/app.py"' >/dev/null
 DEPLOY_WORKSPACE_DIR="${WS_FIX}" DEPLOY_COLCON_BIN="${MOCK_COLCON}" \
     DEPLOY_ROS_SETUP=/nonexistent DEPLOY_SKIP_PROC_CHECK=1 MOCK_COLCON_BLOCK=1 \
-    setsid "${WS_FIX}/deploy/update.sh" >"${TMP_BASE}/interrupt.log" 2>&1 &
+    "${WS_FIX}/deploy/update.sh" >"${TMP_BASE}/interrupt.log" 2>&1 &
 update_pid=$!
 for attempt in {1..50}; do
     [[ ! -f "${TMP_BASE}/interrupted/building" ]] || break
@@ -308,15 +311,17 @@ for attempt in {1..50}; do
 done
 if [[ -f "${TMP_BASE}/interrupted/building" ]]; then
     set +e
-    kill -TERM -- "-${update_pid}"
+    kill -TERM "${update_pid}"
+    touch "${TMP_BASE}/interrupted/release-build"
     wait "${update_pid}" 2>/dev/null
     rc=$?
     set -e
 else
+    touch "${TMP_BASE}/interrupted/release-build"
     wait "${update_pid}" || true
     rc=0
 fi
-assert_eq "20. Interrupted deployment exits nonzero" "$([[ ${rc} -ne 0 ]] && echo failed)" "failed"
+assert_eq "20. Interrupted deployment exits 130" "${rc}" "130"
 source "${WS_FIX}/.deploy/state.env"
 assert_eq "20b. Interrupted deployment preserves last good" "${LAST_GOOD_COMMIT}" "${initial}"
 assert_eq "20c. Interrupted deployment records status" "${LAST_BUILD_STATUS}" "interrupted"
