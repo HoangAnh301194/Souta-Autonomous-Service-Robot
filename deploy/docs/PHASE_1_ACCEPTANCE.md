@@ -3,7 +3,7 @@
 - **Repository:** `HoangAnh301194/Souta-Autonomous-Service-Robot`
 - **Branch:** `feature/system-packaging`
 - **Reviewed base commit:** `78c6039`
-- **Status:** **PENDING**. See Section 6 for headless Orin results and the Astra fresh-clone blocker.
+- **Status:** **PASS (headless)**. Sections 6 and 8 record the Orin runtime and fresh-clone retest. Peripheral checks are deferred to Phase 3/4.
 
 ---
 
@@ -175,7 +175,7 @@ and person box `[[50, 390, 230, 900]]`. For YOLO use
 `YOLO(engine_path, task="detect").predict(image, device="cuda:0")`.
 Check the reported backend and finite output arrays.
 
-## 7. Astra mirror preflight
+## 7. Historical Astra mirror preflight
 
 The operational Orin checkout is at
 `67bef93790c40783cfcd0e768c3219f1323e101b`. Its tracked files match that
@@ -217,3 +217,65 @@ The six validation warnings remain classified as follows:
 Orin Python stack. Clean Python provisioning, resolver compatibility and
 pip idempotency are outside this result. The existing OpenCV/NumPy and
 TensorFlow/protobuf metadata conflicts remain recorded.
+
+## 8. Astra upstream pin and Souta launch
+
+The upstream revision `f7e71d9ce806e788cb48d8580aac2c778fba4214` is the
+immediate parent of the previous gitlink and checked out successfully in
+an independent Orbbec clone. Comparing the recursive Git trees shows
+identical source, SDK binary and dependency blobs outside
+`astra_camera/launch/astra_pro.launch.xml`. The only change in the former
+pin was declaring `serial_number` as a string in that XML file.
+
+The new gitlink uses the fetchable upstream parent and the byte-identical
+Souta launch is installed by the existing `mo_hinh` launch directory
+installation. For standalone Astra Pro launch, select
+`mo_hinh/astra_pro.launch.xml`. The main three-camera bringup already
+starts Astra nodes directly with string serial parameters and keeps its
+existing launch path. A ROS Humble frontend check preserved both
+`00001234` and `12345` as strings without starting a node.
+
+A local patch in setup would make the submodule working tree dirty and
+require patch lifecycle handling on every update and rollback. Keeping
+the launcher in Souta lets recursive submodule checkout materialize only
+committed upstream content. Static review found that the gitlink path
+falls back to a full build in the existing update script, and both update
+and rollback already run recursive submodule update. A rollback target
+that predates the fix still needs the old Astra Git object available
+locally. Phase 2 deployment tests were not started.
+
+The PC AI topic contract suite passed five checks. Its sixth check
+errors because `start_person_following.sh` is absent from both the test
+checkout and baseline `8a42b47`; the Astra change does not touch that path.
+
+### Reproduce the fetch check
+
+```bash
+git clone --branch feature/system-packaging https://github.com/HoangAnh301194/Souta-Autonomous-Service-Robot.git
+cd Souta-Autonomous-Service-Robot
+git submodule update --init --recursive
+git -C src/ros2_astra_camera rev-parse HEAD
+git status --porcelain --ignore-submodules=none
+```
+
+This passed directly from GitHub at `b3b39a5`. The submodule was fetched
+from Orbbec without alternates and resolved to
+`f7e71d9ce806e788cb48d8580aac2c778fba4214`, with an empty status.
+A separate new Orin build checkout used the same Git objects. Both
+dependency setup runs completed with `--skip-sim --skip-pip --no-build
+--no-validate`. The APT manifests were already satisfied, rosdep
+simulation proposed zero transactions, and both checkouts stayed clean.
+
+### Orin retest result
+
+| Check | Result |
+| --- | --- |
+| Clean ARM64 build | PASS. 27 packages finished in 8m16s. The existing sllidar SDK compiler warning remained. |
+| Post-build validation | PASS. 33 PASS, 6 WARN, 0 FAIL. Warning dispositions stay as recorded in Section 7. |
+| Installed launch and ROS packages | PASS. Astra, `mo_hinh` and `robot_bringup` resolve from the test overlay. `ros2 launch mo_hinh astra_pro.launch.xml --show-args` parsed the installed launch and printed its defaults without starting nodes. |
+| Repeat setup and Git state | PASS. Both dependency runs and the full build left the superproject and Astra submodule clean. |
+| Existing operational data | PASS. All 100 files in the local config, map and model checksum snapshot matched on verification. The old workspace branch and four local edits remained present. |
+| GPU/Python stack and Astra SDK | PASS. Baseline versions matched after retest. No dependency installation or GPU upgrade was needed. The SDK binary Git objects match the previous pin. |
+
+**Phase 1 headless acceptance is complete.** The physical stop check
+and peripheral tests stay deferred. Phase 2 has not started.
