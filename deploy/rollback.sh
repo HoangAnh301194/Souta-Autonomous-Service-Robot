@@ -8,6 +8,7 @@ set -euo pipefail
 # validates, and ONLY updates LAST_GOOD_COMMIT after verification passes.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/build_artifacts.sh"
 WORKSPACE_DIR="${DEPLOY_WORKSPACE_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 STATE_DIR="${WORKSPACE_DIR}/.deploy"
 STATE_FILE="${STATE_DIR}/state.env"
@@ -54,11 +55,6 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-if [[ -f "${STATE_FILE}" ]]; then
-    # shellcheck source=/dev/null
-    source "${STATE_FILE}"
-fi
-
 save_state() {
     if [[ "${DRY_RUN}" == true ]]; then
         return 0
@@ -83,7 +79,12 @@ if ! flock -n 9; then
     exit 1
 fi
 
-if [[ -n "$(git -C "${WORKSPACE_DIR}" status --porcelain)" ]]; then
+if [[ -f "${STATE_FILE}" ]]; then
+    # shellcheck source=/dev/null
+    source "${STATE_FILE}"
+fi
+
+if [[ -n "$(git -C "${WORKSPACE_DIR}" status --porcelain --ignore-submodules=none)" ]]; then
     log_error "Working tree is not clean. Refusing to roll back (no automatic reset/clean)."
     exit 1
 fi
@@ -143,6 +144,7 @@ if [[ -f "${ROS_SETUP}" ]]; then
     set -u
 fi
 
+archive_build_artifacts "${WORKSPACE_DIR}" "${STATE_DIR}"
 log_info "Rebuilding workspace..."
 if ! (cd "${WORKSPACE_DIR}" && "${COLCON_BIN}" build --symlink-install); then
     log_error "Rollback build failed at ${TARGET_COMMIT:0:7}. State remains 'failed'."
@@ -151,7 +153,7 @@ fi
 
 if [[ "${NO_TEST}" == false ]]; then
     log_info "Running post-rollback validation..."
-    if ! (cd "${WORKSPACE_DIR}" && "${COLCON_BIN}" test --event-handlers console_cohesion+ && "${COLCON_BIN}" test-result --all --verbose); then
+    if ! (cd "${WORKSPACE_DIR}" && "${COLCON_BIN}" test --event-handlers console_cohesion+ --return-code-on-test-failure && "${COLCON_BIN}" test-result --all --verbose); then
         log_error "Rollback validation failed at ${TARGET_COMMIT:0:7}. State remains 'failed'."
         exit 1
     fi

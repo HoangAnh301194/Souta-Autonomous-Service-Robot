@@ -11,6 +11,7 @@ set -euo pipefail
 # never upgrades JetPack/CUDA/TensorRT, and never kills/restarts the robot.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/build_artifacts.sh"
 WORKSPACE_DIR="${DEPLOY_WORKSPACE_DIR:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 STATE_DIR="${WORKSPACE_DIR}/.deploy"
 STATE_FILE="${STATE_DIR}/state.env"
@@ -128,7 +129,7 @@ check_running_robot() {
 
 check_clean_working_tree() {
     local dirty
-    dirty="$(git -C "${WORKSPACE_DIR}" status --porcelain)"
+    dirty="$(git -C "${WORKSPACE_DIR}" status --porcelain --ignore-submodules=none)"
     if [[ -n "${dirty}" ]]; then
         log_error "Working tree is not clean. Refusing to update (no automatic reset/clean):"
         printf '%s\n' "${dirty}" >&2
@@ -151,6 +152,7 @@ is_doc_only_path() {
         return 1
     fi
     case "${p}" in
+        */CMakeLists.txt) return 1 ;;
         *.md|*.txt|docs/*|.agent/*|.github/*|LICENSE|readme.md|README.md)
             return 0
             ;;
@@ -180,16 +182,12 @@ plan_build() {
         [[ -n "${f}" ]] && changed_files+=("${f}")
     done < <(git -C "${WORKSPACE_DIR}" diff --name-only "${base_commit}" "${target_commit}")
 
-    # Case: C reverted B so diff(A, C) is empty, BUT previous build failed/interrupted.
+    if [[ -n "${LAST_BUILD_STATUS}" && "${LAST_BUILD_STATUS}" != "ok" ]]; then
+        echo "full|previous build ${LAST_BUILD_STATUS}; rebuilding from clean outputs|"
+        return 0
+    fi
+
     if [[ ${#changed_files[@]} -eq 0 ]]; then
-        if [[ "${LAST_BUILD_STATUS}" != "ok" && -n "${LAST_BUILD_STATUS}" ]]; then
-            if [[ -n "${FAILED_PACKAGES}" ]]; then
-                echo "selective|previous build ${LAST_BUILD_STATUS}; rebuilding previously failed packages to clear partial artifacts|${FAILED_PACKAGES}"
-            else
-                echo "full|previous build ${LAST_BUILD_STATUS} with empty diff; forcing full rebuild|"
-            fi
-            return 0
-        fi
         echo "skip|no changes between ${base_commit:0:7} and ${target_commit:0:7}|"
         return 0
     fi
@@ -290,32 +288,8 @@ plan_build() {
     fi
 
     if [[ "${has_runtime_change}" == false || ${#affected_pkgs[@]} -eq 0 ]]; then
-        if [[ "${LAST_BUILD_STATUS}" != "ok" && -n "${LAST_BUILD_STATUS}" ]]; then
-            if [[ -n "${FAILED_PACKAGES}" ]]; then
-                echo "selective|previous build ${LAST_BUILD_STATUS}; rebuilding previously failed packages|${FAILED_PACKAGES}"
-            else
-                echo "full|previous build ${LAST_BUILD_STATUS}; forcing full rebuild|"
-            fi
-            return 0
-        fi
         echo "skip|documentation/non-runtime changes only|"
         return 0
-    fi
-
-    # If previous build failed/interrupted, union FAILED_PACKAGES so nothing is missed.
-    if [[ "${LAST_BUILD_STATUS}" != "ok" && -n "${FAILED_PACKAGES}" ]]; then
-        local fp
-        for fp in ${FAILED_PACKAGES}; do
-            local found=false
-            local existing
-            for existing in "${affected_pkgs[@]}"; do
-                if [[ "${existing}" == "${fp}" ]]; then
-                    found=true
-                    break
-                fi
-            done
-            [[ "${found}" == false ]] && affected_pkgs+=("${fp}")
-        done
     fi
 
     echo "selective|changed packages (${#affected_pkgs[@]}): ${affected_pkgs[*]}|${affected_pkgs[*]}"
@@ -353,15 +327,15 @@ execute_tests() {
         log_info "Skipping colcon test (--no-test)."
         return 0
     fi
-    local -a cmd=("${COLCON_BIN}" test --event-handlers console_cohesion+)
+    local -a cmd=("${COLCON_BIN}" test --event-handlers console_cohesion+ --return-code-on-test-failure)
     if [[ "${mode}" == "selective" && -n "${pkgs}" ]]; then
         # shellcheck disable=SC2206
         local -a pkg_arr=(${pkgs})
-        cmd+=(--packages-select "${pkg_arr[@]}")
+        cmd+=(--packages-above "${pkg_arr[@]}")
     fi
     log_info "Running validation: ${cmd[*]}"
     source_ros_if_available
-    (cd "${WORKSPACE_DIR}" && "${cmd[@]}")
+    (cd "${WORKSPACE_DIR}" && "${cmd[@]}") || return 1
     (cd "${WORKSPACE_DIR}" && "${COLCON_BIN}" test-result --all --verbose)
 }
 
@@ -418,10 +392,15 @@ main() {
         target_commit="${head_commit}"
     fi
 
+    if ! git -C "${WORKSPACE_DIR}" merge-base --is-ancestor "${head_commit}" "${target_commit}"; then
+        log_error "Cannot fast-forward ${head_commit:0:7} to ${target_commit:0:7}. Use rollback for older revisions."
+        exit 1
+    fi
+
     log_info "Branch: ${BRANCH}"
     log_info "Current HEAD:     ${head_commit:0:7}"
     log_info "Target commit:    ${target_commit:0:7}"
-    log_info "Last good commit: ${LAST_GOOD_COMMIT:+${LAST_GOOD_COMMIT:0:7}}${LAST_GOOD_COMMIT:-<none>}"
+    log_info "Last good commit: ${LAST_GOOD_COMMIT:-<none>}"
     log_info "Last build status: ${LAST_BUILD_STATUS:-<none>}"
 
     local plan_output
@@ -435,7 +414,7 @@ main() {
     fi
 
     if [[ "${DRY_RUN}" == true ]]; then
-        log_info "[DRY-RUN] No changes applied to git, build artifacts, or state."
+        log_info "[DRY-RUN] No changes applied to checked-out source, build artifacts, or state."
         exit 0
     fi
 
@@ -449,7 +428,6 @@ main() {
     fi
 
     if [[ "${mode}" == "skip" ]]; then
-        PREVIOUS_GOOD_COMMIT="${LAST_GOOD_COMMIT}"
         LAST_GOOD_COMMIT="${target_commit}"
         LAST_BUILD_STATUS="ok"
         LAST_FAILED_COMMIT=""
@@ -457,6 +435,15 @@ main() {
         save_state
         log_info "Skipped build (${reason}). State updated to ${target_commit:0:7}."
         exit 0
+    fi
+
+    local replace_artifacts=false
+    if [[ -n "${LAST_BUILD_STATUS}" && "${LAST_BUILD_STATUS}" != "ok" ]]; then
+        replace_artifacts=true
+    elif [[ -n "${LAST_GOOD_COMMIT}" ]] && git -C "${WORKSPACE_DIR}" cat-file -e "${LAST_GOOD_COMMIT}^{commit}" 2>/dev/null; then
+        local removed_sources
+        removed_sources="$(git -C "${WORKSPACE_DIR}" diff --name-only --diff-filter=DR "${LAST_GOOD_COMMIT}" "${target_commit}" -- src)"
+        [[ -z "${removed_sources}" ]] || replace_artifacts=true
     fi
 
     # Record failed/in-progress state BEFORE building so interruptions never look 'ok'.
@@ -471,6 +458,10 @@ main() {
     log_info "Syncing git submodules..."
     git -C "${WORKSPACE_DIR}" submodule sync --recursive
     git -C "${WORKSPACE_DIR}" submodule update --init --recursive
+
+    if [[ "${replace_artifacts}" == true ]]; then
+        archive_build_artifacts "${WORKSPACE_DIR}" "${STATE_DIR}"
+    fi
 
     if ! execute_build "${mode}" "${pkgs}"; then
         BUILD_IN_PROGRESS=false

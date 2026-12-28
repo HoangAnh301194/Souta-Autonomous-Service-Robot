@@ -22,10 +22,11 @@ if [[ -f "${STATE_FILE}" ]]; then
     source "${STATE_FILE}"
 fi
 
-branch="$(git -C "${WORKSPACE_DIR}" branch --show-current || echo "<detached>")"
+branch="$(git -C "${WORKSPACE_DIR}" branch --show-current)"
+branch="${branch:-<detached>}"
 head_commit="$(git -C "${WORKSPACE_DIR}" rev-parse --short HEAD 2>/dev/null || echo "<unknown>")"
 remote_commit="$(git -C "${WORKSPACE_DIR}" rev-parse --short "origin/${branch}" 2>/dev/null || echo "<unavailable>")"
-dirty="$(git -C "${WORKSPACE_DIR}" status --porcelain | wc -l)"
+dirty="$(git -C "${WORKSPACE_DIR}" status --porcelain --ignore-submodules=none | wc -l)"
 
 printf '=== Souta Deployment Status ===\n'
 printf 'Workspace            : %s\n' "${WORKSPACE_DIR}"
@@ -48,8 +49,10 @@ else
     printf 'Deployment lock      : free\n'
 fi
 
-if git -C "${WORKSPACE_DIR}" submodule status >/dev/null 2>&1; then
-    printf 'Submodules           : OK\n'
-else
+if ! submodules="$(git -C "${WORKSPACE_DIR}" submodule status --recursive 2>/dev/null)"; then
     printf 'Submodules           : INCONSISTENT (run git submodule status)\n'
+elif grep -qE '^[-+U]' <<< "${submodules}"; then
+    printf 'Submodules           : NOT AT PIN (run git submodule status)\n'
+else
+    printf 'Submodules           : OK\n'
 fi

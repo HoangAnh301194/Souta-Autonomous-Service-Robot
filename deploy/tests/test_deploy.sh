@@ -67,13 +67,20 @@ case "\${cmd}" in
         printf 'robot_ui\t${ws}/src/robot_ui\t(ros.ament_python)\n'
         ;;
     build)
+        if [[ "\${MOCK_COLCON_BLOCK:-0}" == "1" ]]; then
+            touch "${dir}/building"
+            sleep 30
+        fi
         if [[ "\${MOCK_COLCON_FAIL:-0}" == "1" ]]; then
             echo "mock build failed" >&2
             exit 1
         fi
         exit 0
         ;;
-    test|test-result)
+    test)
+        exit "\${MOCK_TEST_FAIL:-0}"
+        ;;
+    test-result)
         exit 0
         ;;
 esac
@@ -97,12 +104,14 @@ EOF
     echo "doc" > "${ws}/readme.md"
     cat > "${ws}/.gitignore" <<'EOF'
 /.deploy/
+/build/
+/install/
 /config/llm.local.env
 /my_map/
 *.engine
 EOF
 
-    cp "${REPO_ROOT}/deploy/update.sh" "${REPO_ROOT}/deploy/status.sh" "${REPO_ROOT}/deploy/rollback.sh" "${ws}/deploy/"
+    cp "${REPO_ROOT}/deploy/build_artifacts.sh" "${REPO_ROOT}/deploy/update.sh" "${REPO_ROOT}/deploy/status.sh" "${REPO_ROOT}/deploy/rollback.sh" "${ws}/deploy/"
     chmod +x "${ws}/deploy/"*.sh
 
     git -C "${ws}" add -A
@@ -160,6 +169,7 @@ commit_a="$(git -C "${WS_FIX}" rev-parse HEAD)"
 : > "${COLCON_LOG}"
 out="$(run_update 2>&1)"
 assert_contains "2. No new commit skips build" "${out}" "mode=skip"
+assert_eq "2b. No-op preserves prior deployment state" "$(sed -n '2p' "${WS_FIX}/.deploy/state.env")" 'PREVIOUS_GOOD_COMMIT=""'
 
 # 3. Doc-only change -> skip build
 commit_doc="$(commit_to_origin "update doc" 'echo "doc2" >> "${clone}/readme.md"')"
@@ -184,6 +194,7 @@ commit_if="$(commit_to_origin "update interface" 'echo "int32 code" >> "${clone}
 : > "${COLCON_LOG}"
 out="$(run_update 2>&1)"
 assert_contains "6. ROS interface triggers --packages-above" "$(cat "${COLCON_LOG}")" "--packages-above robot_interfaces"
+assert_contains "6b. Selective validation includes downstream" "$(cat "${COLCON_LOG}")" "test --event-handlers console_cohesion+ --return-code-on-test-failure --packages-above robot_interfaces"
 commit_good_before_fail="${commit_if}"
 
 # 7. --dry-run does not mutate HEAD or state
@@ -207,8 +218,8 @@ assert_eq "8c. LAST_GOOD_COMMIT preserved as A" "${LAST_GOOD_COMMIT}" "${commit_
 commit_revert="$(commit_to_origin "revert dry" 'sed -i "/^dry$/d" "${clone}/src/robot_ui/robot_ui/app.py"')"
 : > "${COLCON_LOG}"
 out="$(run_update 2>&1)"
-assert_contains "9. Revert after failure forces rebuild (not skip)" "${out}" "mode=selective"
-assert_contains "9b. Rebuilds previously failed robot_ui" "$(cat "${COLCON_LOG}")" "robot_ui"
+assert_contains "9. Revert after failure forces rebuild (not skip)" "${out}" "mode=full"
+assert_contains "9b. Rebuilds from clean outputs" "$(cat "${COLCON_LOG}")" "build --symlink-install"
 
 # 10. Dependency change -> full-build fallback
 commit_dep="$(commit_to_origin "update dep" 'echo "newpkg" >> "${clone}/deploy/dependencies/requirements.txt"')"
@@ -260,6 +271,76 @@ assert_contains "15b. Fetch failure message" "${out}" "git fetch failed"
 assert_eq "16a. llm.local.env preserved" "$(cat "${WS_FIX}/config/llm.local.env")" "LLM_API_KEY=secret"
 assert_eq "16b. my_map preserved" "$(cat "${WS_FIX}/my_map/robot.yaml")" "map"
 assert_eq "16c. model .engine preserved" "$(cat "${WS_FIX}/yolo11n.engine")" "engine"
+
+setup_fixture "regressions"
+run_update >/dev/null 2>&1
+commit_to_origin 'edit CMake configuration' 'echo "add_compile_options(-Wall)" > "${clone}/src/robot_interfaces/CMakeLists.txt"' >/dev/null
+out="$(run_update --dry-run 2>&1)"
+assert_contains "17. CMakeLists.txt is a build input" "${out}" "mode=selective"
+set +e
+out="$(MOCK_TEST_FAIL=1 run_update --full-build 2>&1)"
+rc=$?
+set -e
+assert_eq "18. Failed colcon test cannot be masked by test-result" "${rc}" "1"
+commit_to_origin 'edit Python after failed full deployment' 'echo "# next" >> "${clone}/src/robot_ui/robot_ui/app.py"' >/dev/null
+out="$(run_update --dry-run 2>&1)"
+assert_contains "19. Recovery from failed full build stays full" "${out}" "mode=full"
+out="$(run_update 2>&1)"
+assert_contains "19b. Non-revert target recovers via full build" "${out}" "Deployment succeeded"
+set +e
+out="$(run_update --target "$(git -C "${WS_FIX}" rev-list --max-parents=0 HEAD)" 2>&1)"
+rc=$?
+set -e
+assert_eq "19c. Update rejects an ancestor target" "${rc}" "1"
+assert_contains "19d. Ancestor target points to rollback" "${out}" "Use rollback"
+
+setup_fixture "interrupted"
+run_update >/dev/null 2>&1
+initial="$(git -C "${WS_FIX}" rev-parse HEAD)"
+commit_to_origin 'interrupted build' 'echo "# pending" >> "${clone}/src/robot_ui/robot_ui/app.py"' >/dev/null
+DEPLOY_WORKSPACE_DIR="${WS_FIX}" DEPLOY_COLCON_BIN="${MOCK_COLCON}" \
+    DEPLOY_ROS_SETUP=/nonexistent DEPLOY_SKIP_PROC_CHECK=1 MOCK_COLCON_BLOCK=1 \
+    setsid "${WS_FIX}/deploy/update.sh" >"${TMP_BASE}/interrupt.log" 2>&1 &
+update_pid=$!
+for attempt in {1..50}; do
+    [[ ! -f "${TMP_BASE}/interrupted/building" ]] || break
+    sleep 0.1
+done
+if [[ -f "${TMP_BASE}/interrupted/building" ]]; then
+    set +e
+    kill -TERM -- "-${update_pid}"
+    wait "${update_pid}" 2>/dev/null
+    rc=$?
+    set -e
+else
+    wait "${update_pid}" || true
+    rc=0
+fi
+assert_eq "20. Interrupted deployment exits nonzero" "$([[ ${rc} -ne 0 ]] && echo failed)" "failed"
+source "${WS_FIX}/.deploy/state.env"
+assert_eq "20b. Interrupted deployment preserves last good" "${LAST_GOOD_COMMIT}" "${initial}"
+assert_eq "20c. Interrupted deployment records status" "${LAST_BUILD_STATUS}" "interrupted"
+mkdir -p "${WS_FIX}/install/stale"
+touch "${WS_FIX}/install/stale/output"
+out="$(run_update 2>&1)"
+assert_contains "20d. Recovery archives partial artifacts" "${out}" "Preserving superseded build outputs"
+assert_eq "20e. Stale output leaves active install" "$(test ! -e "${WS_FIX}/install/stale/output" && echo clean)" "clean"
+
+setup_fixture "submodule"
+sub_origin="${TMP_BASE}/sub-origin"
+git init -q -b main "${sub_origin}"
+git -C "${sub_origin}" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m 'sub A'
+commit_to_origin 'add submodule' 'git -C "${clone}" -c protocol.file.allow=always submodule add -q "${sub_origin}" src/test_submodule' >/dev/null
+out="$(GIT_ALLOW_PROTOCOL=file run_update 2>&1)"
+assert_contains "21. Submodule addition triggers full build" "${out}" "mode=full"
+git -C "${sub_origin}" -c user.name=Test -c user.email=test@example.com commit -q --allow-empty -m 'sub B'
+sub_head="$(git -C "${sub_origin}" rev-parse HEAD)"
+commit_to_origin 'advance submodule' 'git -C "${clone}" -c protocol.file.allow=always submodule update --init -q; git -C "${clone}/src/test_submodule" fetch -q origin main; git -C "${clone}/src/test_submodule" checkout -q FETCH_HEAD' >/dev/null
+out="$(GIT_ALLOW_PROTOCOL=file run_update 2>&1)"
+assert_eq "21b. Update checks out new gitlink" "$(git -C "${WS_FIX}/src/test_submodule" rev-parse HEAD)" "${sub_head}"
+assert_contains "21c. Gitlink update triggers full build" "${out}" "mode=full"
+out="$(GIT_ALLOW_PROTOCOL=file run_rollback 2>&1)"
+assert_eq "21d. Rollback restores former gitlink" "$(git -C "${WS_FIX}/src/test_submodule" rev-parse HEAD)" "$(git -C "${sub_origin}" rev-parse HEAD^)"
 
 printf '\n=== Test Summary: %d passed, %d failed ===\n' "${PASS_COUNT}" "${FAIL_COUNT}"
 [[ "${FAIL_COUNT}" -eq 0 ]]
