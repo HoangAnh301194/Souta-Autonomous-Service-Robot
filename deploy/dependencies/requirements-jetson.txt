@@ -1,0 +1,23 @@
+# Souta Autonomous Service Robot — Jetson-safe Python runtime dependencies (Python 3.10)
+# Installed with --no-deps and a live constraints file in deploy/setup.sh so pip cannot
+# transitively install or replace torch, torchvision, opencv-python, onnxruntime (CPU),
+# tensorrt, or numpy>=2 on Jetson Orin.
+#
+# Provision separately on Jetson (matching JetPack/CUDA):
+#   - torch / torchvision (NVIDIA Jetson wheel)
+#   - tensorrt (JetPack apt/python bindings)
+#   - opencv with GStreamer (JetPack / system build)
+#   - onnxruntime-gpu (NVIDIA Jetson wheel)
+
+# Safe pure-Python / lightweight runtime packages
+typing-extensions>=4.4.0
+PyYAML
+requests
+pyserial
+psutil
+lap>=0.5.12
+vosk==0.3.45
+
+# AI wrappers (ALWAYS installed with --no-deps on Jetson)
+ultralytics==8.4.6
+rtmlib

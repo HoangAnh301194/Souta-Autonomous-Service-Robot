@@ -16,6 +16,7 @@ python3-yaml
 python3-pyqt5
 python3-serial
 python3-requests
+python3-psutil
 
 # C++ / Qt5 / Eigen dependencies
 qtbase5-dev
@@ -25,7 +26,7 @@ libqt5opengl5
 libqt5widgets5
 libeigen3-dev
 
-# Hardware, camera (Astra / USB / V4L2), LiDAR & audio
+# Hardware, camera (Astra / USB / V4L2), LiDAR & audio/voice playback
 udev
 v4l-utils
 libusb-1.0-0-dev
@@ -34,3 +35,6 @@ libgflags-dev
 libopenni2-dev
 portaudio19-dev
 alsa-utils
+pulseaudio-utils
+mpv
+ffmpeg
