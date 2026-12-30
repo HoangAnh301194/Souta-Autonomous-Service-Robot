@@ -1,13 +1,4 @@
-"""theme.py - Design Tokens & Stylesheet for Minimal Robotics Control Interface.
-
-Standardizes dark theme styling matching Souta Robot Kiosk:
-- Background: #0B111A
-- Card Surface: #152130
-- Accent Amber: #F6C16A
-- Primary Text: #EAF0F7
-- Secondary Text: #91A0B5
-- Semantic Status: Healthy (#22C55E), Warning (#F59E0B), Critical (#EF4444), Unknown (#64748B)
-"""
+"""Design tokens and base stylesheet for the Souta robot kiosk."""
 from __future__ import annotations
 
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus, PreflightStatus
@@ -16,18 +7,20 @@ from robot_ui.kiosk.pages.system_status.contracts import HealthStatus, Preflight
 class KioskTheme:
     """Core design tokens for Souta Kiosk System Status."""
 
-    # Background & Surfaces (OLED Pure Black & Dark Charcoal Theme)
-    COLOR_BG = "#000000"
-    COLOR_SURFACE = "#111418"         # Dark Charcoal Surface (matching Admin & Service cards)
-    COLOR_SURFACE_ALT = "#171c22"     # Slightly lighter dark surface
-    COLOR_SURFACE_ACTIVE = "#202730"
-    COLOR_CARD_BORDER = "#242c36"
-    COLOR_BORDER_LIGHT = "#323b47"
+    # Background & surfaces
+    COLOR_BG = "#0D1117"
+    COLOR_SURFACE = "#161D27"
+    COLOR_SURFACE_ELEVATED = "#202A38"
+    COLOR_SURFACE_ALT = COLOR_SURFACE_ELEVATED
+    COLOR_SURFACE_ACTIVE = "#293649"
+    COLOR_CARD_BORDER = "#2C3748"
+    COLOR_BORDER_LIGHT = "#3D4C62"
 
     # Accent & Typography
-    COLOR_ACCENT = "#F6C16A"          # Souta Amber Accent
-    COLOR_TEXT_PRIMARY = "#FFFFFF"
-    COLOR_TEXT_SECONDARY = "#94A3B8"
+    COLOR_ACCENT = "#F6BD60"
+    COLOR_SECONDARY = "#3B82F6"
+    COLOR_TEXT_PRIMARY = "#F1F5F9"
+    COLOR_TEXT_SECONDARY = "#A8B4C5"
     COLOR_TEXT_MUTED = "#64748B"
 
     # Semantic Status Colors
@@ -37,8 +30,8 @@ class KioskTheme:
     COLOR_WARNING_BG = "#2E1C0A"
     COLOR_CRITICAL = "#EF4444"
     COLOR_CRITICAL_BG = "#300D0F"
-    COLOR_UNKNOWN = "#71717A"
-    COLOR_UNKNOWN_BG = "#18181B"
+    COLOR_UNKNOWN = COLOR_TEXT_SECONDARY
+    COLOR_UNKNOWN_BG = COLOR_SURFACE_ELEVATED
 
     # Typography & Touch Targets
     FONT_FAMILY = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "DejaVu Sans", sans-serif'
@@ -77,3 +70,43 @@ class KioskTheme:
         if status == PreflightStatus.CHECKING:
             return cls.COLOR_WARNING
         return cls.COLOR_UNKNOWN
+
+
+KIOSK_BASE_QSS = f"""
+QMainWindow, QStackedWidget {{
+    background-color: {KioskTheme.COLOR_BG};
+}}
+QPushButton {{
+    background-color: {KioskTheme.COLOR_SURFACE_ELEVATED};
+    color: {KioskTheme.COLOR_TEXT_PRIMARY};
+    border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+    border-radius: {KioskTheme.BUTTON_RADIUS};
+}}
+QPushButton:hover {{
+    background-color: {KioskTheme.COLOR_SURFACE_ACTIVE};
+    border-color: {KioskTheme.COLOR_BORDER_LIGHT};
+}}
+QPushButton:pressed {{
+    background-color: {KioskTheme.COLOR_SURFACE};
+    border-color: {KioskTheme.COLOR_ACCENT};
+}}
+QPushButton:disabled {{
+    background-color: {KioskTheme.COLOR_SURFACE};
+    color: {KioskTheme.COLOR_TEXT_MUTED};
+    border-color: {KioskTheme.COLOR_CARD_BORDER};
+}}
+QDialog {{
+    background-color: {KioskTheme.COLOR_SURFACE};
+    color: {KioskTheme.COLOR_TEXT_PRIMARY};
+}}
+QDialog QLabel {{
+    color: {KioskTheme.COLOR_TEXT_PRIMARY};
+}}
+QTextEdit, QPlainTextEdit {{
+    background-color: {KioskTheme.COLOR_BG};
+    color: {KioskTheme.COLOR_TEXT_PRIMARY};
+    border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+    selection-background-color: {KioskTheme.COLOR_SECONDARY};
+    selection-color: {KioskTheme.COLOR_BG};
+}}
+"""

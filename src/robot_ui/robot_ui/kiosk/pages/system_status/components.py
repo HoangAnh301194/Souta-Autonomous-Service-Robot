@@ -56,6 +56,7 @@ class StatusPill(QLabel):
         self.set_status(text, status)
 
     def set_status(self, text: str, status: HealthStatus | str) -> None:
+        """Update the badge text and semantic colors."""
         color = KioskTheme.get_status_color(status)
         bg = KioskTheme.get_status_bg(status)
         self.setText(text)
@@ -63,7 +64,7 @@ class StatusPill(QLabel):
             QLabel {{
                 color: {color};
                 background-color: {bg};
-                border: 1px solid {color}44;
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
                 border-radius: 6px;
                 padding: 4px 10px;
                 font-size: 11px;
@@ -228,13 +229,26 @@ class PageHeader(QHBoxLayout):
         self.btn_back.setToolTip("Quay lại")
         self.btn_back.setStyleSheet(f"""
             QPushButton {{
-                background-color: {KioskTheme.COLOR_SURFACE};
+                background-color: {KioskTheme.COLOR_SURFACE_ELEVATED};
+                color: {KioskTheme.COLOR_ACCENT};
                 border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
                 border-radius: {KioskTheme.BUTTON_RADIUS};
+                font-size: 16px;
+                font-weight: bold;
             }}
             QPushButton:hover {{
-                background-color: {KioskTheme.COLOR_SURFACE_ALT};
+                background-color: {KioskTheme.COLOR_SURFACE_ACTIVE};
                 border-color: {KioskTheme.COLOR_ACCENT};
+            }}
+            QPushButton:pressed {{
+                background-color: {KioskTheme.COLOR_ACCENT};
+                color: {KioskTheme.COLOR_BG};
+                border-color: {KioskTheme.COLOR_ACCENT};
+            }}
+            QPushButton:disabled {{
+                background-color: {KioskTheme.COLOR_SURFACE};
+                color: {KioskTheme.COLOR_TEXT_MUTED};
+                border-color: {KioskTheme.COLOR_CARD_BORDER};
             }}
         """)
         pm = load_pixmap(back_icon_path, size=22)
@@ -243,7 +257,6 @@ class PageHeader(QHBoxLayout):
             self.btn_back.setIconSize(QSize(22, 22))
         else:
             self.btn_back.setText("<")
-            self.btn_back.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {KioskTheme.COLOR_ACCENT}; background: {KioskTheme.COLOR_SURFACE}; border-radius: 8px;")
         if back_callback:
             self.btn_back.clicked.connect(back_callback)
         self.addWidget(self.btn_back)
@@ -326,9 +339,9 @@ class DangerousActionDialog(QDialog):
         self.setFixedSize(420, 220)
         self.setStyleSheet(f"""
             QDialog {{
-                background-color: {KioskTheme.COLOR_BG};
+                background-color: {KioskTheme.COLOR_SURFACE};
                 border: 2px solid {KioskTheme.COLOR_CRITICAL};
-                border-radius: 10px;
+                border-radius: {KioskTheme.CARD_RADIUS};
             }}
             QLabel {{
                 color: {KioskTheme.COLOR_TEXT_PRIMARY};
@@ -351,13 +364,44 @@ class DangerousActionDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_cancel = QPushButton("HỦY BỎ")
-        btn_cancel.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
-        btn_cancel.setStyleSheet(f"background-color: {KioskTheme.COLOR_SURFACE}; color: {KioskTheme.COLOR_TEXT_PRIMARY}; border-radius: 6px; font-weight: bold;")
+        btn_cancel.setMinimumSize(KioskTheme.TOUCH_TARGET_MIN, KioskTheme.TOUCH_TARGET_MIN)
+        btn_cancel.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {KioskTheme.COLOR_SURFACE_ELEVATED};
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                border-radius: {KioskTheme.BUTTON_RADIUS};
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: {KioskTheme.COLOR_SURFACE_ACTIVE};
+            }}
+            QPushButton:pressed {{
+                background-color: {KioskTheme.COLOR_BG};
+                border-color: {KioskTheme.COLOR_ACCENT};
+            }}
+        """)
         btn_cancel.clicked.connect(self.reject)
 
         btn_confirm = QPushButton(action_button_text)
-        btn_confirm.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
-        btn_confirm.setStyleSheet(f"background-color: {KioskTheme.COLOR_CRITICAL}; color: #ffffff; border-radius: 6px; font-weight: bold;")
+        btn_confirm.setMinimumSize(KioskTheme.TOUCH_TARGET_MIN, KioskTheme.TOUCH_TARGET_MIN)
+        btn_confirm.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {KioskTheme.COLOR_CRITICAL};
+                color: {KioskTheme.COLOR_BG};
+                border: 1px solid {KioskTheme.COLOR_CRITICAL};
+                border-radius: {KioskTheme.BUTTON_RADIUS};
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                border-color: {KioskTheme.COLOR_TEXT_PRIMARY};
+            }}
+            QPushButton:pressed {{
+                background-color: {KioskTheme.COLOR_CRITICAL_BG};
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                border-color: {KioskTheme.COLOR_CRITICAL};
+            }}
+        """)
         btn_confirm.clicked.connect(self.accept)
 
         btn_row.addWidget(btn_cancel)

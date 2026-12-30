@@ -31,6 +31,7 @@ from robot_ui.kiosk.pages import (
     WelcomePage,
     check_wifi_connected,
 )
+from robot_ui.kiosk.pages.system_status.theme import KIOSK_BASE_QSS, KioskTheme
 from robot_ui.kiosk.ros_node import KioskRosNode
 from robot_ui.kiosk.signals import KioskSignals
 from robot_ui.kiosk.slam_page import SlamMapPage
@@ -40,12 +41,21 @@ from robot_ui.kiosk.widgets import BottomNavigation
 LOG = logging.getLogger(__name__)
 
 
-KIOSK_STYLESHEET = """
+KIOSK_STYLESHEET = KIOSK_BASE_QSS + f"""
+QPushButton#navHomeButton, QPushButton#adminHomeButton, QPushButton#navBackButton,
+QPushButton#navPatrolButton, QPushButton#adminPatrolButton,
+QPushButton#navEmergencyButton, QPushButton#adminEmergencyButton {{
+    border-radius: 12px;
+}}
+QPushButton#navPatrolButton:enabled, QPushButton#adminPatrolButton:enabled {{
+    color: {KioskTheme.COLOR_HEALTHY};
+}}
+QPushButton#navEmergencyButton:enabled, QPushButton#adminEmergencyButton:enabled {{
+    color: {KioskTheme.COLOR_CRITICAL};
+}}
+""" + """
 * {
     font-family: "DejaVu Sans", "Noto Sans", sans-serif;
-}
-QMainWindow, QStackedWidget {
-    background: #eef2f4;
 }
 QLabel#pageTitle {
     color: #172027;
@@ -93,26 +103,19 @@ QPushButton#kioskNavButton[dark="true"]:checked {
 QPushButton#kioskNavButton:pressed {
     background: transparent;
 }
-QPushButton#navHomeButton, QPushButton#adminHomeButton, QPushButton#serviceHomeButton, QPushButton#navBackButton {
-    background: #1e293b;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 12px;
+QPushButton#servicePatrolButton {
+    color: #000000;
+    background: #f2f5fa;
+    border: 1px solid #dbe4ef;
+    border-radius: 10px;
 }
-QPushButton#navHomeButton:hover, QPushButton#adminHomeButton:hover, QPushButton#serviceHomeButton:hover, QPushButton#navBackButton:hover {
-    background: #334155;
-    border-color: #ffb32c;
+QPushButton#servicePatrolButton:hover, QPushButton#servicePatrolButton:pressed {
+    background: #e9eff7;
+    border-color: #b32632;
 }
-QPushButton#navEmergencyButton, QPushButton#adminEmergencyButton, QPushButton#serviceEmergencyButton {
-    background: transparent;
-    border: none;
-    border-radius: 12px;
+QPushButton#serviceEmergencyButton {
+    color: #b32632;
     padding: 2px;
-}
-QPushButton#navEmergencyButton:hover, QPushButton#adminEmergencyButton:hover, QPushButton#serviceEmergencyButton:hover {
-    background: rgba(255, 255, 255, 0.12);
-}
-QPushButton#navEmergencyButton:pressed, QPushButton#adminEmergencyButton:pressed, QPushButton#serviceEmergencyButton:pressed {
-    background: rgba(255, 255, 255, 0.22);
 }
 QLabel#lightBadge {
     color: #30404a;
@@ -243,14 +246,6 @@ QFrame#navControlBar {
     background: #0d0d0d;
     border: 1px solid #2d2d2d;
     border-radius: 13px;
-}
-QPushButton#navHomeButton {
-    background: #171717;
-    border: 1px solid #3a3a3a;
-    border-radius: 9px;
-}
-QPushButton#navHomeButton:pressed {
-    background: #2b2b2b;
 }
 QLabel#navClock {
     color: #eeeeee;
