@@ -1,6 +1,6 @@
 # SOUTA deployment acceptance
 
-- Current milestone: M4.1B + M4.2B + Cold Boot USB Recovery (motor-locked, Option A keeping `three_astra.launch.py`). Branch `feature/system-packaging`, baseline `a5c4c9a`. Regression tests and 10-minute Orin soak test PASS; physical USB unplug/replug, hub PPPS live verification, reboot test, Hoverboard/Nav2, and manual IMU calibration remain PENDING.
+- Current milestone: Final M4 (M2+M3+M4 integration, M4.3 autostart, M4.4 dedicated kiosk session, M4.5 Product/Developer mode) **PASS (motor-locked)**. Branch `feature/system-packaging`. Orin runtime `~/souta-parent-accept.x60eB1` aligned at `b684c25` (`dirty=0`, `workspace=MATCH`), currently running in **Product Mode** (`souta-kiosk` + `souta-robot.service` active/enabled, 9/9 `HEALTHY`). Remaining hands-on physical checks: USB unplug/replug, 3× physical power-off cold boot, and M5 (Hoverboard/Nav2/manual IMU calibration).
 - Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
@@ -159,3 +159,29 @@ and `/tmp/souta-phase2-orin-integrity.log`.
   - Steady rates during soak: `bno055` `49.1–50.3 Hz`, `lidar` `7.65–7.74 Hz`, `astra_front` `27.52–32.00 Hz`, `astra_rear` `26.90–31.56 Hz`, `astra_ai` `19.05–31.47 Hz`, `ai_rgb` `6.98–8.97 Hz`.
   - Overhead: `robot_startup.py` RSS `73.5 MB` (`0.9%` RAM, flat `+56 KB` over 5 min), CPU `40.5–41.0%`; system RAM `4057–4102 MB` used (`~3.2 GiB` available).
 - **PASS giả lập:** Cold-boot missing LiDAR late discovery + port update; 2/3 Astra cold boot late discovery of 3rd camera updating `enable_rear=true` and topics.
+
+## Final M4 acceptance (M2+M3+M4 integration, M4.3, M4.4, M4.5)
+
+- **M2 + M3 + M4 Integration (`1fc3b7a`, `60c36aa`, `f5fa3c4`, `b684c25`):**
+  - Added `deploy/deploy_update.sh` (stops `souta-robot.service`, checks workspace match, runs `deploy/update.sh`, restarts & verifies `health.json`) and extended `deploy/status.sh` to show service state & `workspace=MATCH/MISMATCH`.
+  - Aligned Orin `~/souta-parent-accept.x60eB1` cleanly onto `feature/system-packaging` (backed up local `config/locations.yaml` & `config/routes.yaml` to `/tmp/orin-local-config-backup/`).
+  - Full clean ARM64 rebuild via `deploy/update.sh --no-test` (**29 packages in 6m23s**); subsequent deploy-only updates (`1fc3b7a -> 60c36aa -> f5fa3c4 -> b684c25`) ran automatically through `deploy/deploy_update.sh --no-test` with `mode=skip` build + live health check **PASS**.
+  - Verified M2 safety checks: blocked update while manual ROS/kiosk session was running; marked `LAST_BUILD_STATUS="failed"` when `colcon test` hit pre-existing `anyio` plugin + old `flake8`/`pep257` lints; auto-upgraded next run to full clean rebuild.
+- **M4.3 Autostart — 3× `sudo reboot` cycles (motor power disconnected):**
+  - **Reboot #1 (`c15cbc52-0fb7-4607-b41d-33bacd8188f5`, `1fc3b7a`):** SSH back ~39s; 8/9 `HEALTHY` at +52s (`ai_rgb 11.91 Hz`, `bno055 49.68 Hz`, `lidar 7.66 Hz`, `51.5°C`, `3.28 GB` RAM); caught real race where `kiosk` started before GDM published `DISPLAY` → fixed in `60c36aa`.
+  - **Reboot #2 (`790766f3-30bb-4f74-8241-2113040cb20a`, `60c36aa`):** SSH back ~39s; **`kiosk` auto-started `HEALTHY` at +9s**; caught boot-time NTP clock jump failing initial `lidar` readiness (which dropped `robot_state_publisher` TF for `rear-obstacles`) → fixed retry scheduling in `f5fa3c4`.
+  - **Reboot #3 (`b72887f8-6b08-4c53-8459-5c0db150b736`, `f5fa3c4`):** **PASS 9/9 `HEALTHY`** automatically with zero manual login (`kiosk +10s`, `lidar +14s`, `imu +16s`, `cameras +26s`, `front-obs +30s`, `rear-obs +33s`, `yolo +45s`, `pose +50s`, `backend +54s`, `NAV_MOTOR=NONE`, `51.6°C`, `3.60 GB` used / `3.75 GB` avail).
+- **M4.4 Dedicated Kiosk Session & M4.5 `deploy/mode.sh`:**
+  - Installed `/usr/local/bin/souta-kiosk-session` and `/usr/share/xsessions/souta-kiosk.desktop` (pure black X11 background, `xset s off -dpms s noblank`, no GNOME/dock/taskbar/notification, single kiosk owner = `souta-robot.service`). No packages installed; GNOME/GDM/NVIDIA/JetPack/SSH untouched. Backups saved at `/var/lib/souta-mode-backup/`.
+  - **Developer → Product (`bd1d594d-0964-4c3f-b86a-0660da8ec661`):** PASS — `souta-kiosk-session` active, **`NO_USER_GNOME_SHELL`**, 9/9 `HEALTHY`.
+  - **Kiosk crash recovery inside Product Mode (`b684c25`):** Caught `ros2 launch` returning exit code `0` on `SIGKILL` of child `robot_ui_kiosk` → fixed in `b684c25` by checking `kiosk.log` for `"process has died"`; verified `kill -9 3371` → auto-restarted to `PID 4017` (`RECOVERING [retries=1/3] -> HEALTHY`) in 2s with black X11 background.
+  - **Product → Developer (`dff3db39-4bd2-4767-b41d-33bacd17b019`):** PASS — Ubuntu Desktop (`gnome-shell`) restored, `souta-robot.service` `inactive / disabled`, SSH `enabled`.
+  - **Developer → Product (`c034d862-8076-45f4-9754-139ebed74fc5`):** PASS — final state **Product Mode**, `b684c25` (`dirty=0`, `workspace=MATCH`), `souta-kiosk-session` active, `NO_USER_GNOME_SHELL`, **9/9 `HEALTHY`**, `NAV_MOTOR=NONE` (`ai_rgb 8.65 Hz`, `astra_ai 27.33 Hz`, `astra_front 31.6 Hz`, `astra_rear 23.82 Hz`, `bno055 49.3 Hz`, `lidar 7.7 Hz`).
+- **Operator commands (run on Orin via SSH/TTY):**
+  - Mode: `bash deploy/mode.sh status | product | developer | rollback`
+  - Safe update: `bash deploy/deploy_update.sh --no-test`
+  - Rollback OS session: `bash deploy/mode.sh rollback` (restores `/var/lib/souta-mode-backup/`)
+- **Hardware limits (backlog):** Hub `1-1` (3 Astra) is **Ganged** (`0x00e0`) — cannot cut per-port VBUS in software; PCB power sequencing deferred to hardware backlog.
+- **WARN:** Pre-existing `anyio` pytest plugin mismatch on Orin and old `flake8`/`pep257` lint failures cause `colcon test` to fail (use `deploy_update.sh --no-test` and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` for targeted tests).
+- **PENDING (hands-on physical):** Physical USB unplug/replug (1 Astra + 2/3 Astra cold boot + LiDAR) and 3× physical power-off cold-boot cycles; `sudo` password/SSH rollback already verified.
+- **Verdict:** **Software & OS-level M4 (M4.1–M4.5 + M2 integration) is READY**, running live in Product Mode at `b684c25`. Before starting M5 (Hoverboard/Nav2/motor), complete the quick hands-on physical USB unplug/replug & power-cycle checks.

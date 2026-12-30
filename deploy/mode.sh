@@ -111,9 +111,12 @@ cmd="${1:-status}"
 case "$cmd" in
     status)
         sess="$(current_session)"
-        svc_enabled="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null || echo "disabled")"
-        svc_active="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo "inactive")"
-        ssh_enabled="$(systemctl is-enabled ssh 2>/dev/null || systemctl is-enabled sshd 2>/dev/null || echo "unknown")"
+        svc_enabled="$(systemctl is-enabled "$SERVICE_NAME" 2>/dev/null)" || true
+        svc_active="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null)" || true
+        svc_enabled="${svc_enabled:-disabled}"
+        svc_active="${svc_active:-inactive}"
+        ssh_enabled="$(systemctl is-enabled ssh 2>/dev/null || systemctl is-enabled sshd 2>/dev/null)" || true
+        ssh_enabled="${ssh_enabled:-unknown}"
         mode="developer"
         if [[ "$sess" == "souta-kiosk" && "$svc_enabled" == "enabled" ]]; then
             mode="product"
