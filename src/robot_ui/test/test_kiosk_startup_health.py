@@ -138,6 +138,68 @@ def test_load_full_supervisor_snapshot(tmp_path: Path, supervisor_snapshot: dict
     assert map_m5_layer_state("BLOCKED_BY_SLAM")[0] == HealthStatus.WARNING
 
 
+def test_load_full_motion_telemetry(tmp_path: Path) -> None:
+    motion = {
+        "serial_detected": True,
+        "esp_port": "/dev/esp",
+        "driver_running": True,
+        "feedback_available": True,
+        "ros_motion_authorized": True,
+        "rc_status": "CONNECTED",
+        "estop_status": "RELEASED",
+        "battery_voltage": 36.5,
+        "board_temp": 28.25,
+        "wheel_vel_left": -0.5,
+        "wheel_vel_right": 0.75,
+        "wheel_cnt_left": -123,
+        "wheel_cnt_right": 456,
+        "feedback_hz": 49.5,
+        "checksum_errors": 2,
+        "last_fault": "Serial timeout",
+    }
+    path = tmp_path / "health.json"
+    path.write_text(json.dumps({
+        "modules": {}, "ros_motion_authorized": True, "motion": motion,
+    }), encoding="utf-8")
+
+    snapshot = load_startup_health(health_path=path, runtime_dir=tmp_path)
+
+    assert snapshot["error"] is None
+    assert snapshot["ros_motion_authorized"] is True
+    assert snapshot["motion"] == motion
+
+
+def test_load_legacy_snapshot_defaults_motion(tmp_path: Path) -> None:
+    path = tmp_path / "health.json"
+    path.write_text(json.dumps({
+        "modules": {"lidar": {"state": "HEALTHY"}},
+    }), encoding="utf-8")
+
+    snapshot = load_startup_health(health_path=path, runtime_dir=tmp_path)
+
+    assert snapshot["error"] is None
+    assert snapshot["modules"]["lidar"]["state"] == "HEALTHY"
+    assert snapshot["ros_motion_authorized"] is None
+    assert snapshot["motion"] == {
+        "serial_detected": False,
+        "esp_port": "",
+        "driver_running": False,
+        "feedback_available": False,
+        "ros_motion_authorized": False,
+        "rc_status": "UNKNOWN_NO_FIRMWARE_TELEMETRY",
+        "estop_status": "UNKNOWN_NO_FIRMWARE_TELEMETRY",
+        "battery_voltage": None,
+        "board_temp": None,
+        "wheel_vel_left": None,
+        "wheel_vel_right": None,
+        "wheel_cnt_left": None,
+        "wheel_cnt_right": None,
+        "feedback_hz": None,
+        "checksum_errors": 0,
+        "last_fault": "",
+    }
+
+
 def test_supervisor_layers_sync_on_open(qapp, monkeypatch, supervisor_snapshot: dict) -> None:
     monkeypatch.setattr(ros2_system, "load_startup_health", lambda: supervisor_snapshot)
     screen = ROS2SystemDetailScreen()

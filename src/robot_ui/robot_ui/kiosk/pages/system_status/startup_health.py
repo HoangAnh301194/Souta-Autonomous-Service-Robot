@@ -152,6 +152,44 @@ def _device_count(value: Any) -> int:
     return max(0, int(_finite_float(value) or 0))
 
 
+def _normalize_motion_status(raw: dict[str, Any]) -> dict[str, Any]:
+    authorized = raw.get("ros_motion_authorized")
+    motion = raw.get("motion")
+    if not isinstance(motion, dict):
+        motion = {}
+
+    unknown = "UNKNOWN_NO_FIRMWARE_TELEMETRY"
+    left_count = motion.get("wheel_cnt_left")
+    right_count = motion.get("wheel_cnt_right")
+    return {
+        "ros_motion_authorized": (
+            authorized if isinstance(authorized, bool) else None
+        ),
+        "motion": {
+            "serial_detected": motion.get("serial_detected") is True,
+            "esp_port": _text(motion.get("esp_port")),
+            "driver_running": motion.get("driver_running") is True,
+            "feedback_available": motion.get("feedback_available") is True,
+            "ros_motion_authorized": (
+                motion.get("ros_motion_authorized") is True
+            ),
+            "rc_status": _text(motion.get("rc_status")) or unknown,
+            "estop_status": _text(motion.get("estop_status")) or unknown,
+            "battery_voltage": _finite_float(motion.get("battery_voltage")),
+            "board_temp": _finite_float(motion.get("board_temp")),
+            "wheel_vel_left": _finite_float(motion.get("wheel_vel_left")),
+            "wheel_vel_right": _finite_float(motion.get("wheel_vel_right")),
+            "wheel_cnt_left": left_count if type(left_count) is int else None,
+            "wheel_cnt_right": (
+                right_count if type(right_count) is int else None
+            ),
+            "feedback_hz": _finite_float(motion.get("feedback_hz")),
+            "checksum_errors": _device_count(motion.get("checksum_errors")),
+            "last_fault": _text(motion.get("last_fault")),
+        },
+    }
+
+
 def _normalize_device(key: str, info: dict[str, Any]) -> dict[str, Any]:
     device = {
         field: _text(info.get(field))
@@ -210,7 +248,7 @@ def load_startup_health(
         - ``modules``: Mapping of stage name to ``state``, ``retries``, ``reason``.
         - ``warnings``: List of non-empty warning strings.
         - ``devices``: Mapping of device ID to normalized peripheral diagnostics.
-        - Optional operation mode and layer telemetry with safe defaults.
+        - Optional operation mode, layer, and motion telemetry with defaults.
     """
     base_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
     active = is_startup_session_active(base_dir)
@@ -219,6 +257,7 @@ def load_startup_health(
         "path": None, "updated_at": None, "active": active, "error": None,
         "modules": {}, "warnings": [], "devices": {},
         **normalize_supervisor_status({}),
+        **_normalize_motion_status({}),
     }
 
     try:
@@ -235,6 +274,7 @@ def load_startup_health(
         return snapshot
 
     snapshot.update(normalize_supervisor_status(raw))
+    snapshot.update(_normalize_motion_status(raw))
 
     raw_warnings = raw.get("warnings")
     if isinstance(raw_warnings, list):

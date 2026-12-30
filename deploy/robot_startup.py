@@ -62,14 +62,18 @@ NAV_SENSORS_MISSING = "SENSORS_MISSING"
 NAV_NOT_READY = "NAVIGATION_NOT_READY"
 
 LAYER_MODULES = {
-    "layer1": ("lidar", "imu"),
+    "layer1": ("lidar", "imu", "motion"),
+    "layer1a": ("lidar", "imu"),
+    "layer1b": ("motion",),
     "layer2": ("localization",),
     "layer3": ("slam",),
     "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose"),
     "layer5": ("backend",),
 }
 LAYER_STOP_ORDER = {
-    "layer1": ("imu", "lidar"),
+    "layer1": ("motion", "imu", "lidar"),
+    "layer1a": ("imu", "lidar"),
+    "layer1b": ("motion",),
     "layer2": ("localization",),
     "layer3": ("slam",),
     "layer4": ("pose", "yolo", "rear-obstacles", "front-obstacles", "cameras"),
@@ -77,6 +81,8 @@ LAYER_STOP_ORDER = {
 }
 LAYER_START_ORDER = {
     "layer1": ("lidar", "imu"),
+    "layer1a": ("lidar", "imu"),
+    "layer1b": ("motion",),
     "layer2": ("localization",),
     "layer3": ("slam",),
     "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose"),
@@ -376,6 +382,25 @@ class Startup:
         self.navigation_readiness = NAV_MAP_NOT_CONFIGURED
         self.last_error = ""
         self.manually_stopped = set()
+        self.ros_motion_authorized = False
+        self.motion_telemetry = {
+            "serial_detected": False,
+            "esp_port": "",
+            "driver_running": False,
+            "feedback_available": False,
+            "ros_motion_authorized": False,
+            "rc_status": "UNKNOWN_NO_FIRMWARE_TELEMETRY",
+            "estop_status": "UNKNOWN_NO_FIRMWARE_TELEMETRY",
+            "battery_voltage": None,
+            "board_temp": None,
+            "wheel_vel_left": None,
+            "wheel_vel_right": None,
+            "wheel_cnt_left": None,
+            "wheel_cnt_right": None,
+            "feedback_hz": None,
+            "checksum_errors": 0,
+            "last_fault": "",
+        }
         self.map_config_path = getattr(args, "map_config_path", None)
         self._command_queue = queue.Queue()
         self._supervisor_services = []
@@ -454,12 +479,15 @@ class Startup:
             desired = "STOPPED"
             actual = "STOPPED"
 
-            if layer_id == "layer1":
-                active_states = [st for s, st in states.items() if st != STATE_DISABLED]
-                if any(s in self.children for s in stages) or any(st == STATE_HEALTHY for st in active_states):
+            if layer_id in ("layer1", "layer1a"):
+                sensor_stages = ("lidar", "imu")
+                active_states = [states[s] for s in sensor_stages if states[s] != STATE_DISABLED]
+                if any(s in self.children for s in sensor_stages) or any(st == STATE_HEALTHY for st in active_states):
                     actual = "PARTIAL"
                     desired = "RUNNING"
-                    blocked_reason = "motion_locked"
+                    blocked_reason = "motion_locked" if layer_id == "layer1" else ""
+                    if layer_id == "layer1a":
+                        actual = "RUNNING" if all(st == STATE_HEALTHY for st in active_states) else "PARTIAL"
                 elif any(st == STATE_RECOVERING for st in active_states):
                     actual = STATE_RECOVERING
                     desired = "RUNNING"
@@ -469,12 +497,28 @@ class Startup:
                 elif active_states and all(st == STATE_FAILED for st in active_states):
                     actual = STATE_FAILED
                     desired = "RUNNING"
-                elif all(s in self.manually_stopped for s in stages):
+                elif all(s in self.manually_stopped for s in sensor_stages):
                     actual = "STOPPED"
                     desired = "STOPPED"
                 else:
                     actual = "STOPPED"
                     desired = "STOPPED"
+            elif layer_id == "layer1b":
+                st = states.get("motion", STATE_DISABLED)
+                if st == STATE_HEALTHY and not self.motor_locked:
+                    actual = "RUNNING"
+                    desired = "RUNNING"
+                elif st == STATE_HEALTHY:
+                    actual = "PARTIAL"
+                    desired = "RUNNING"
+                    blocked_reason = "motion_locked"
+                elif st in (STATE_RECOVERING, STATE_DEGRADED, STATE_FAILED, STATE_MISSING):
+                    actual = st
+                    desired = "RUNNING"
+                else:
+                    actual = STATE_DISABLED if self.motor_locked else "STOPPED"
+                    desired = "STOPPED"
+                    blocked_reason = "motion_locked" if self.motor_locked else ""
             elif layer_id == "layer2":
                 if slam_running or self.desired_mode == MODE_SLAM_MAPPING:
                     actual = "BLOCKED_BY_SLAM"
@@ -543,13 +587,27 @@ class Startup:
             }
         return layers
 
+    def _sync_motion_telemetry(self, esp=None):
+        self.motion_telemetry["serial_detected"] = bool(esp and esp.get("path"))
+        self.motion_telemetry["esp_port"] = esp["path"] if esp else ""
+        self.motion_telemetry["driver_running"] = "motion" in self.children
+        self.motion_telemetry["ros_motion_authorized"] = bool(
+            self.ros_motion_authorized and not self.motor_locked
+        )
+
     def supervisor_status_payload(self):
         self._update_nav_readiness()
+        self.motion_telemetry["driver_running"] = "motion" in self.children
+        self.motion_telemetry["ros_motion_authorized"] = bool(
+            self.ros_motion_authorized and not self.motor_locked
+        )
         return {
             "desired_mode": self.desired_mode,
             "actual_mode": self.actual_mode,
             "transition_state": self.transition_state,
             "motor_locked": self.motor_locked,
+            "ros_motion_authorized": self.motion_telemetry["ros_motion_authorized"],
+            "motion": dict(self.motion_telemetry),
             "active_map": self.active_map,
             "localization_status": self.localization_status,
             "navigation_readiness": self.navigation_readiness,
@@ -561,12 +619,18 @@ class Startup:
         if not self.logs.is_dir():
             return
         self._update_nav_readiness()
+        self.motion_telemetry["driver_running"] = "motion" in self.children
+        self.motion_telemetry["ros_motion_authorized"] = bool(
+            self.ros_motion_authorized and not self.motor_locked
+        )
         payload = {
             "updated_at": time.time(),
             "desired_mode": self.desired_mode,
             "actual_mode": self.actual_mode,
             "transition_state": self.transition_state,
             "motor_locked": self.motor_locked,
+            "ros_motion_authorized": self.motion_telemetry["ros_motion_authorized"],
+            "motion": dict(self.motion_telemetry),
             "active_map": self.active_map,
             "localization_status": self.localization_status,
             "navigation_readiness": self.navigation_readiness,
@@ -741,6 +805,15 @@ class Startup:
             return self._action_reply(False, "INVALID_ACTION", f"unknown action: {action}")
         if self.transition_state == TRANSITION_TRANSITIONING:
             return self._action_reply(False, "BUSY", "another transition is in progress")
+
+        if layer_id == "layer1b" and action in ("start", "restart"):
+            if self.motor_locked:
+                return self._action_reply(
+                    False, "MOTION_LOCKED",
+                    "Layer 1B (Hoverboard motion) is locked in M5.2B; unlock requires M5.2C approval",
+                )
+            if not self.motion_telemetry.get("serial_detected"):
+                return self._action_reply(False, "ESP_MISSING", "no verified ESP32/Hoverboard serial port")
 
         if layer_id == "layer2":
             if action == "stop":
@@ -1064,6 +1137,22 @@ class Startup:
             "SOUTA_STARTUP_ESP_PORT": esp["path"] if esp else "",
             "SOUTA_STARTUP_LIDAR_PORT": lidar["path"] if lidar else "",
         }
+        self._sync_motion_telemetry(esp)
+        # Register Layer 1B motion spec (kept offline/DISABLED while motor_locked=True).
+        motion_port = esp["path"] if esp else "/dev/hoverboard"
+        self._record_spec(
+            "motion", "mo_hinh", "real_motion_only.launch.py",
+            [], set(),
+            hoverboard_port=motion_port,
+            cmd_vel_topic="/hoverboard/cmd_vel_in",
+            odom_topic="/wheel/odom",
+        )
+        self.set_state(
+            "motion", STATE_DISABLED,
+            "motor-locked (Layer 1B offline; Hoverboard serial detected)"
+            if esp else "motor-locked (Layer 1B offline; no ESP32 serial)",
+            retries=0,
+        )
         if not self.args.headless and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             process = self.launch("kiosk", "robot_ui", "kiosk.launch.py", auto_start_9router="false")
             self._record_spec("kiosk", "robot_ui", "kiosk.launch.py", [], set(), auto_start_9router="false")
