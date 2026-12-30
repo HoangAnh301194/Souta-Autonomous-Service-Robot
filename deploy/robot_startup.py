@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import signal
 import subprocess
 import tempfile
@@ -24,6 +25,7 @@ TRACKING = "/yolo/tracking"
 POSE = "/pose/wave_detected"
 STATUS = "/robot_status"
 IMU = "/imu/data"
+MAP = "/map"
 
 # Event topics publish irregularly and must not be flagged stale by silence.
 EVENT_TOPICS = frozenset()
@@ -35,6 +37,51 @@ STATE_RECOVERING = "RECOVERING"
 STATE_FAILED = "FAILED"
 STATE_DISABLED = "DISABLED"
 STATE_MISSING = "MISSING"
+
+# Operation Modes & Transition States (M5.1 Unified Robot Supervisor).
+MODE_NAVIGATION = "NAVIGATION"
+MODE_SLAM_MAPPING = "SLAM_MAPPING"
+MODE_MAINTENANCE = "MAINTENANCE"
+VALID_MODES = (MODE_NAVIGATION, MODE_SLAM_MAPPING, MODE_MAINTENANCE)
+
+TRANSITION_IDLE = "IDLE"
+TRANSITION_TRANSITIONING = "TRANSITIONING"
+TRANSITION_FAILED = "FAILED"
+
+LOC_MAP_NOT_CONFIGURED = "MAP_NOT_CONFIGURED"
+LOC_MAP_LOADED = "MAP_LOADED"
+LOC_WAITING_INITIAL_POSE = "WAITING_INITIAL_POSE"
+LOC_LOCALIZING = "LOCALIZING"
+LOC_LOCALIZATION_READY = "LOCALIZATION_READY"
+LOC_LOCALIZATION_FAILED = "LOCALIZATION_FAILED"
+
+NAV_MOTION_LOCKED = "MOTION_LOCKED"
+NAV_MAP_NOT_CONFIGURED = "MAP_NOT_CONFIGURED"
+NAV_BLOCKED_BY_SLAM = "BLOCKED_BY_SLAM"
+NAV_SENSORS_MISSING = "SENSORS_MISSING"
+NAV_NOT_READY = "NAVIGATION_NOT_READY"
+
+LAYER_MODULES = {
+    "layer1": ("lidar", "imu"),
+    "layer2": ("localization",),
+    "layer3": ("slam",),
+    "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose"),
+    "layer5": ("backend",),
+}
+LAYER_STOP_ORDER = {
+    "layer1": ("imu", "lidar"),
+    "layer2": ("localization",),
+    "layer3": ("slam",),
+    "layer4": ("pose", "yolo", "rear-obstacles", "front-obstacles", "cameras"),
+    "layer5": ("backend",),
+}
+LAYER_START_ORDER = {
+    "layer1": ("lidar", "imu"),
+    "layer2": ("localization",),
+    "layer3": ("slam",),
+    "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose"),
+    "layer5": ("backend",),
+}
 
 # Ordered downstream dependents restarted when an upstream stage recovers (M4.2).
 STAGE_DEPENDENTS = {
@@ -63,6 +110,99 @@ def enabled(value):
     return "true" if value else "false"
 
 
+def default_map_config_path():
+    """Return persistent JSON config path storing the default map YAML."""
+    return Path.home() / ".config" / "souta" / "supervisor_map.json"
+
+
+def _parse_map_image_field(yaml_path):
+    """Extract the 'image' field from a map YAML file without hard requiring PyYAML."""
+    text = yaml_path.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+        data = yaml.safe_load(text)
+        if not isinstance(data, dict):
+            return None, "map YAML root is not a mapping"
+        image = data.get("image")
+        if not isinstance(image, str) or not image.strip():
+            return None, "map YAML missing 'image' field"
+        return image.strip(), ""
+    except ImportError:
+        for raw_line in text.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if line.startswith("image:"):
+                val = line.split(":", 1)[1].strip().strip("'\"")
+                if val:
+                    return val, ""
+        return None, "map YAML missing 'image' field"
+    except Exception as exc:
+        return None, f"invalid map YAML: {exc}"
+
+
+def validate_map_yaml(map_yaml_path):
+    """Validate a ROS map YAML and its referenced image file.
+
+    Returns (ok, resolved_yaml_path_or_empty, error_reason).
+    """
+    if not map_yaml_path:
+        return False, "", "no default map configured"
+    raw = Path(str(map_yaml_path)).expanduser()
+    if not raw.is_file():
+        return False, "", f"map YAML not found: {raw}"
+    try:
+        image_ref, err = _parse_map_image_field(raw)
+    except OSError as exc:
+        return False, "", f"could not read map YAML: {exc}"
+    if err:
+        return False, "", err
+    image_path = Path(image_ref).expanduser()
+    if not image_path.is_absolute():
+        image_path = raw.parent / image_path
+    try:
+        if not image_path.is_file() or image_path.stat().st_size <= 0:
+            return False, "", f"map image missing or empty: {image_path}"
+    except OSError as exc:
+        return False, "", f"could not inspect map image: {exc}"
+    return True, str(raw.resolve()), ""
+
+
+def load_configured_default_map(args=None, config_path=None):
+    """Load configured default map path from CLI, env, or persistent JSON config.
+
+    Never picks a random map from disk.
+    """
+    candidate = getattr(args, "default_map", None) if args is not None else None
+    if not candidate:
+        candidate = os.environ.get("SOUTA_DEFAULT_MAP", "").strip() or None
+    if candidate:
+        return candidate
+    cfg = Path(config_path) if config_path is not None else default_map_config_path()
+    if not cfg.is_file():
+        return None
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+        val = data.get("default_map") if isinstance(data, dict) else None
+        return str(val).strip() if isinstance(val, str) and val.strip() else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_configured_default_map(map_yaml_path, config_path=None):
+    """Validate and persist default map YAML path atomically."""
+    ok, resolved, err = validate_map_yaml(map_yaml_path)
+    if not ok:
+        return False, "", err
+    cfg = Path(config_path) if config_path is not None else default_map_config_path()
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cfg.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps({"default_map": resolved}, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, cfg)
+    except OSError as exc:
+        return False, "", f"could not save default map config: {exc}"
+    return True, resolved, ""
+
+
 def stop_group(process):
     # ROS launch handles INT first. Escalation is restricted to the group we own.
     for sig, timeout in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 1)):
@@ -89,7 +229,7 @@ def stop_group(process):
 
 class Readiness:
     def __init__(self, node):
-        from nav_msgs.msg import Odometry
+        from nav_msgs.msg import OccupancyGrid, Odometry
         from rclpy.qos import qos_profile_sensor_data
         from robot_interfaces.msg import RobotStatus
         from sensor_msgs.msg import CameraInfo, Image, LaserScan
@@ -123,6 +263,9 @@ class Readiness:
             **{topic: (LaserScan, lambda msg: bool(msg.ranges))
                for topic in ("/scan", *OBSTACLE.values())},
             "/odom": (Odometry, lambda msg: bool(msg.header.frame_id and msg.child_frame_id)),
+            MAP: (OccupancyGrid, lambda msg: (
+                msg.info.width > 0 and msg.info.height > 0 and bool(msg.data)
+            )),
             TRACKING: (DetectionArray, lambda _: True),
             STATUS: (RobotStatus, lambda _: True),
         }
@@ -223,6 +366,20 @@ class Startup:
             "lidar": "/scan",
             "bno055": IMU,
         }
+        # M5.1 Unified Robot Supervisor state.
+        self.desired_mode = MODE_NAVIGATION
+        self.actual_mode = MODE_NAVIGATION
+        self.transition_state = TRANSITION_IDLE
+        self.motor_locked = True
+        self.active_map = ""
+        self.localization_status = LOC_MAP_NOT_CONFIGURED
+        self.navigation_readiness = NAV_MAP_NOT_CONFIGURED
+        self.last_error = ""
+        self.manually_stopped = set()
+        self.map_config_path = getattr(args, "map_config_path", None)
+        self._command_queue = queue.Queue()
+        self._supervisor_services = []
+        self._init_map_state()
 
     def set_state(self, stage, state, reason="", retries=None):
         entry = self.module_status.get(stage)
@@ -247,11 +404,174 @@ class Startup:
             report("STATE", f"{stage}: {previous} -> {state} [retries={retries}/{self.max_retries}]{suffix}")
             self._write_health()
 
+    def _init_map_state(self):
+        candidate = load_configured_default_map(self.args, self.map_config_path)
+        if not candidate:
+            self.active_map = ""
+            self.localization_status = LOC_MAP_NOT_CONFIGURED
+            self.navigation_readiness = NAV_MAP_NOT_CONFIGURED
+            return
+        ok, resolved, err = validate_map_yaml(candidate)
+        if ok:
+            self.active_map = resolved
+            self.localization_status = LOC_MAP_LOADED
+            self.navigation_readiness = NAV_MOTION_LOCKED
+        else:
+            self.active_map = ""
+            self.localization_status = LOC_MAP_NOT_CONFIGURED
+            self.navigation_readiness = NAV_MAP_NOT_CONFIGURED
+            self.last_error = f"default_map_invalid: {err}"
+            report("WARN", f"Default map invalid ({err}); staying motor-locked without SLAM.")
+
+    def _is_stage_running(self, stage):
+        info = self.module_status.get(stage)
+        if not info:
+            return False
+        return info["state"] in (STATE_HEALTHY, STATE_DEGRADED) and stage in self.children
+
+    def _update_nav_readiness(self):
+        if self.desired_mode == MODE_SLAM_MAPPING or "slam" in self.children:
+            self.navigation_readiness = NAV_BLOCKED_BY_SLAM
+            return
+        lidar_state = self.module_status.get("lidar", {}).get("state", STATE_MISSING)
+        if lidar_state in (STATE_MISSING, STATE_FAILED, STATE_DISABLED):
+            self.navigation_readiness = NAV_SENSORS_MISSING
+            return
+        if not self.active_map:
+            self.navigation_readiness = NAV_MAP_NOT_CONFIGURED
+            return
+        if self.motor_locked:
+            self.navigation_readiness = NAV_MOTION_LOCKED
+            return
+        self.navigation_readiness = NAV_NOT_READY
+
+    def layer_status_snapshot(self):
+        layers = {}
+        slam_running = "slam" in self.children or self.module_status.get("slam", {}).get("state") == STATE_HEALTHY
+        for layer_id, stages in LAYER_MODULES.items():
+            states = {s: self.module_status.get(s, {}).get("state", "STOPPED") for s in stages}
+            blocked_reason = ""
+            desired = "STOPPED"
+            actual = "STOPPED"
+
+            if layer_id == "layer1":
+                active_states = [st for s, st in states.items() if st != STATE_DISABLED]
+                if any(s in self.children for s in stages) or any(st == STATE_HEALTHY for st in active_states):
+                    actual = "PARTIAL"
+                    desired = "RUNNING"
+                    blocked_reason = "motion_locked"
+                elif any(st == STATE_RECOVERING for st in active_states):
+                    actual = STATE_RECOVERING
+                    desired = "RUNNING"
+                elif active_states and all(st == STATE_MISSING for st in active_states):
+                    actual = STATE_MISSING
+                    desired = "RUNNING"
+                elif active_states and all(st == STATE_FAILED for st in active_states):
+                    actual = STATE_FAILED
+                    desired = "RUNNING"
+                elif all(s in self.manually_stopped for s in stages):
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+                else:
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+            elif layer_id == "layer2":
+                if slam_running or self.desired_mode == MODE_SLAM_MAPPING:
+                    actual = "BLOCKED_BY_SLAM"
+                    desired = "STOPPED"
+                    blocked_reason = "blocked_by_slam"
+                elif not self.active_map:
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+                    blocked_reason = "map_not_configured"
+                elif self.motor_locked:
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+                    blocked_reason = "motion_locked"
+            elif layer_id == "layer3":
+                st = states.get("slam", "STOPPED")
+                if st == STATE_HEALTHY:
+                    actual = "RUNNING"
+                    desired = "RUNNING"
+                elif st in (STATE_RECOVERING, STATE_DEGRADED, STATE_FAILED, STATE_MISSING):
+                    actual = st
+                    desired = "RUNNING" if self.desired_mode == MODE_SLAM_MAPPING else "STOPPED"
+                else:
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+            elif layer_id == "layer4":
+                enabled_stages = [s for s in stages if states[s] != STATE_DISABLED]
+                if not enabled_stages:
+                    actual = STATE_DISABLED
+                    desired = "STOPPED"
+                elif all(states[s] == STATE_HEALTHY for s in enabled_stages):
+                    actual = "RUNNING"
+                    desired = "RUNNING"
+                elif any(states[s] == STATE_RECOVERING for s in enabled_stages):
+                    actual = STATE_RECOVERING
+                    desired = "RUNNING"
+                elif any(states[s] in (STATE_HEALTHY, STATE_DEGRADED) for s in enabled_stages):
+                    actual = "PARTIAL"
+                    desired = "RUNNING"
+                elif all(s in self.manually_stopped for s in enabled_stages):
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+                elif all(states[s] == STATE_MISSING for s in enabled_stages):
+                    actual = STATE_MISSING
+                    desired = "RUNNING"
+                else:
+                    actual = STATE_FAILED
+                    desired = "RUNNING"
+            elif layer_id == "layer5":
+                st = states.get("backend", "STOPPED")
+                if st == STATE_HEALTHY:
+                    actual = "PARTIAL"
+                    desired = "RUNNING"
+                    blocked_reason = "motion_locked"
+                elif st in (STATE_RECOVERING, STATE_DEGRADED, STATE_FAILED, STATE_MISSING):
+                    actual = st
+                    desired = "RUNNING"
+                else:
+                    actual = "STOPPED"
+                    desired = "STOPPED"
+
+            layers[layer_id] = {
+                "desired_state": desired,
+                "actual_state": actual,
+                "blocked_reason": blocked_reason,
+                "modules": list(stages),
+            }
+        return layers
+
+    def supervisor_status_payload(self):
+        self._update_nav_readiness()
+        return {
+            "desired_mode": self.desired_mode,
+            "actual_mode": self.actual_mode,
+            "transition_state": self.transition_state,
+            "motor_locked": self.motor_locked,
+            "active_map": self.active_map,
+            "localization_status": self.localization_status,
+            "navigation_readiness": self.navigation_readiness,
+            "layers": self.layer_status_snapshot(),
+            "last_error": self.last_error,
+        }
+
     def _write_health(self):
         if not self.logs.is_dir():
             return
+        self._update_nav_readiness()
         payload = {
             "updated_at": time.time(),
+            "desired_mode": self.desired_mode,
+            "actual_mode": self.actual_mode,
+            "transition_state": self.transition_state,
+            "motor_locked": self.motor_locked,
+            "active_map": self.active_map,
+            "localization_status": self.localization_status,
+            "navigation_readiness": self.navigation_readiness,
+            "layers": self.layer_status_snapshot(),
+            "last_error": self.last_error,
             "modules": {
                 stage: {
                     "state": info["state"],
@@ -276,6 +596,297 @@ class Startup:
             self._last_health_flush = time.monotonic()
         except OSError as exc:
             report("WARN", f"Could not write health snapshot: {exc}")
+
+    def _action_reply(self, ok, code, message):
+        return {
+            "ok": bool(ok),
+            "code": str(code),
+            "message": str(message),
+            "desired_mode": self.desired_mode,
+            "actual_mode": self.actual_mode,
+            "transition_state": self.transition_state,
+        }
+
+    def _stop_stage_managed(self, stage, reason="stopped by supervisor"):
+        self.manually_stopped.add(stage)
+        self.recovery_queue.pop(stage, None)
+        self.waiting_reconnect.pop(stage, None)
+        self.suspended_dependents.pop(stage, None)
+        self.healthy_since.pop(stage, None)
+        if stage in self.children:
+            self.stop(stage)
+        self.set_state(stage, "STOPPED", reason, retries=0)
+
+    def _start_stage_managed(self, stage):
+        if stage in self.children:
+            proc = self.children[stage]
+            if proc is not None and (proc.poll() is None):
+                return True, "ALREADY_RUNNING", f"{stage} already running"
+        if stage not in self.specs:
+            return False, "NO_SPEC", f"no launch spec for {stage}"
+        self.manually_stopped.discard(stage)
+        self.recovery_queue.pop(stage, None)
+        self.waiting_reconnect.pop(stage, None)
+        spec = self.specs[stage]
+        if spec["topics"]:
+            self.set_state(stage, STATE_RECOVERING, "starting by supervisor", retries=0)
+            ready = self.launch_ready(
+                stage, spec["package"], spec["filename"], spec["topics"],
+                executable=spec["executable"], **spec["arguments"],
+            )
+            if ready == set(spec["topics"]):
+                self.dependencies[stage] = spec["required"] | ready
+                self.set_state(stage, STATE_HEALTHY, "started by supervisor", retries=0)
+                self.healthy_since[stage] = time.monotonic()
+                return True, "STARTED", f"{stage} started"
+            if ready:
+                self.dependencies[stage] = spec["required"] | ready
+                self.set_state(stage, STATE_DEGRADED, "partial topics live", retries=0)
+                self.healthy_since[stage] = time.monotonic()
+                return True, "PARTIAL", f"{stage} started with partial topics"
+            self.set_state(stage, STATE_FAILED, "start readiness failed", retries=0)
+            return False, "START_FAILED", f"{stage} failed readiness check"
+        proc = self.launch(stage, spec["package"], spec["filename"], **spec["arguments"])
+        if proc is not None and proc.poll() is None:
+            self.set_state(stage, STATE_HEALTHY, "process started", retries=0)
+            self.healthy_since[stage] = time.monotonic()
+            return True, "STARTED", f"{stage} started"
+        self.set_state(stage, STATE_FAILED, "process failed to start", retries=0)
+        return False, "START_FAILED", f"{stage} failed to start"
+
+    def set_operation_mode(self, mode):
+        target = str(mode).upper().strip()
+        if target not in VALID_MODES:
+            return self._action_reply(False, "INVALID_MODE", f"unknown mode: {mode}")
+        if self.transition_state == TRANSITION_TRANSITIONING:
+            return self._action_reply(False, "BUSY", "another transition is in progress")
+        if (
+            target == self.actual_mode
+            and self.transition_state == TRANSITION_IDLE
+            and (target != MODE_SLAM_MAPPING or "slam" in self.children)
+        ):
+            return self._action_reply(True, "NO_OP", f"already in {target}")
+
+        self.desired_mode = target
+        self.transition_state = TRANSITION_TRANSITIONING
+        self.last_error = ""
+        self._write_health()
+
+        try:
+            if target == MODE_SLAM_MAPPING:
+                # Ensure no conflicting localization/navigation stack runs alongside SLAM.
+                self._stop_stage_managed("localization", "stopped for SLAM_MAPPING")
+                if "slam" not in self.specs:
+                    self._record_spec(
+                        "slam", "mo_hinh", "real_slam.launch.py",
+                        [MAP], {"/scan", "/odom", MAP},
+                        use_rviz="false", use_sim_time="false",
+                    )
+                if not self._is_stage_running("lidar"):
+                    ok = False
+                    code = "SENSORS_MISSING"
+                    msg = "LiDAR/odometry not running; cannot enter SLAM_MAPPING"
+                else:
+                    ok, code, msg = self._start_stage_managed("slam")
+                if ok:
+                    self.actual_mode = MODE_SLAM_MAPPING
+                    self.transition_state = TRANSITION_IDLE
+                    self._write_health()
+                    return self._action_reply(True, "MODE_CHANGED", "entered SLAM_MAPPING")
+                # Safe fallback: keep System Core & Kiosk alive, do not leave dual modes.
+                self._stop_stage_managed("slam", "rolled back after failed SLAM transition")
+                self.last_error = msg
+                self.desired_mode = MODE_MAINTENANCE
+                self.actual_mode = MODE_MAINTENANCE
+                self.transition_state = TRANSITION_FAILED
+                self._write_health()
+                return self._action_reply(False, code, msg)
+
+            if target == MODE_NAVIGATION:
+                self._stop_stage_managed("slam", "stopped for NAVIGATION")
+                self._init_map_state()
+                self.actual_mode = MODE_NAVIGATION
+                self.transition_state = TRANSITION_IDLE
+                self._write_health()
+                note = (
+                    "entered NAVIGATION (motor locked)"
+                    if self.active_map
+                    else "entered NAVIGATION (map not configured)"
+                )
+                return self._action_reply(True, "MODE_CHANGED", note)
+
+            # MODE_MAINTENANCE
+            self._stop_stage_managed("slam", "stopped for MAINTENANCE")
+            self._stop_stage_managed("localization", "stopped for MAINTENANCE")
+            self.actual_mode = MODE_MAINTENANCE
+            self.transition_state = TRANSITION_IDLE
+            self._write_health()
+            return self._action_reply(True, "MODE_CHANGED", "entered MAINTENANCE")
+        except Exception as exc:
+            self._stop_stage_managed("slam", "transition exception")
+            self._stop_stage_managed("localization", "transition exception")
+            self.last_error = str(exc)
+            self.desired_mode = MODE_MAINTENANCE
+            self.actual_mode = MODE_MAINTENANCE
+            self.transition_state = TRANSITION_FAILED
+            self._write_health()
+            return self._action_reply(False, "TRANSITION_ERROR", str(exc))
+
+    def layer_action(self, layer_id, action):
+        layer_id = str(layer_id).lower().strip()
+        action = str(action).lower().strip()
+        if layer_id not in LAYER_MODULES:
+            return self._action_reply(False, "INVALID_LAYER", f"unknown layer: {layer_id}")
+        if action not in ("start", "stop", "restart"):
+            return self._action_reply(False, "INVALID_ACTION", f"unknown action: {action}")
+        if self.transition_state == TRANSITION_TRANSITIONING:
+            return self._action_reply(False, "BUSY", "another transition is in progress")
+
+        if layer_id == "layer2":
+            if action == "stop":
+                self._stop_stage_managed("localization", "stopped by supervisor")
+                self._write_health()
+                return self._action_reply(True, "STOPPED", "layer2 stopped")
+            if self.desired_mode == MODE_SLAM_MAPPING or "slam" in self.children:
+                return self._action_reply(False, "BLOCKED_BY_SLAM", "stop SLAM before starting layer2")
+            if not self.active_map:
+                return self._action_reply(False, "MAP_NOT_CONFIGURED", "configure default map first")
+            return self._action_reply(False, "MOTION_LOCKED", "layer2 actuation locked in M5.1")
+
+        if layer_id == "layer3":
+            if action == "stop":
+                was_active = (
+                    "slam" in self.children
+                    or "slam" in self.recovery_queue
+                    or "slam" in self.waiting_reconnect
+                    or self.module_status.get("slam", {}).get("state") in (
+                        STATE_HEALTHY, STATE_DEGRADED, STATE_RECOVERING,
+                    )
+                )
+                self._stop_stage_managed("slam", "stopped by supervisor")
+                if self.actual_mode == MODE_SLAM_MAPPING:
+                    self.actual_mode = MODE_MAINTENANCE
+                    self.desired_mode = MODE_MAINTENANCE
+                self._write_health()
+                if not was_active:
+                    return self._action_reply(True, "ALREADY_STOPPED", "layer3 already stopped")
+                return self._action_reply(True, "STOPPED", "layer3 stopped")
+            if action == "restart":
+                self._stop_stage_managed("slam", "restarting layer3")
+                self.actual_mode = MODE_MAINTENANCE
+            return self.set_operation_mode(MODE_SLAM_MAPPING)
+
+        if layer_id == "layer5" and action == "stop":
+            # backend.launch.py bundles System Core (config_manager, system_monitor)
+            # with enable_mission:=false; preserve System Core in M5.1.
+            self._write_health()
+            return self._action_reply(
+                True, "CORE_PROTECTED",
+                "System Core preserved; mission task group already locked offline",
+            )
+
+        if action == "stop":
+            stopped_any = False
+            for stage in LAYER_STOP_ORDER[layer_id]:
+                if stage in self.children or self.module_status.get(stage, {}).get("state") in (
+                    STATE_HEALTHY, STATE_DEGRADED, STATE_RECOVERING,
+                ):
+                    self._stop_stage_managed(stage, f"stopped via {layer_id}")
+                    stopped_any = True
+                else:
+                    self.manually_stopped.add(stage)
+                    self.recovery_queue.pop(stage, None)
+                    self.waiting_reconnect.pop(stage, None)
+            self._write_health()
+            if stopped_any:
+                return self._action_reply(True, "STOPPED", f"{layer_id} stopped (System Core preserved)")
+            return self._action_reply(True, "ALREADY_STOPPED", f"{layer_id} already stopped")
+
+        if action == "restart":
+            for stage in LAYER_STOP_ORDER[layer_id]:
+                if stage in self.children:
+                    self._stop_stage_managed(stage, f"restarting {layer_id}")
+
+        started_any = False
+        already_all = True
+        errors = []
+        for stage in LAYER_START_ORDER[layer_id]:
+            if stage not in self.specs:
+                continue
+            if self.module_status.get(stage, {}).get("state") == STATE_DISABLED:
+                continue
+            if stage in self.children and self.module_status.get(stage, {}).get("state") == STATE_HEALTHY:
+                continue
+            already_all = False
+            ok, _, msg = self._start_stage_managed(stage)
+            if ok:
+                started_any = True
+            else:
+                errors.append(msg)
+        self._write_health()
+        if errors:
+            self.last_error = "; ".join(errors)
+            return self._action_reply(False, "PARTIAL_OR_FAILED", self.last_error)
+        if already_all:
+            return self._action_reply(True, "ALREADY_RUNNING", f"{layer_id} already running")
+        if started_any:
+            return self._action_reply(True, "STARTED", f"{layer_id} started")
+        return self._action_reply(False, "NO_AVAILABLE_STAGES", f"no runnable stages for {layer_id}")
+
+    def register_supervisor_services(self, node):
+        """Expose /supervisor/* std_srvs/srv/Trigger control endpoints on node."""
+        from std_srvs.srv import Trigger
+
+        def make_status_cb():
+            def _cb(_req, resp):
+                resp.success = True
+                resp.message = json.dumps(self.supervisor_status_payload(), sort_keys=True)
+                return resp
+            return _cb
+
+        def make_enqueue_cb(op_name, target, action=None):
+            def _cb(_req, resp):
+                if (
+                    self.transition_state == TRANSITION_TRANSITIONING
+                    or not self._command_queue.empty()
+                ):
+                    resp.success = False
+                    resp.message = json.dumps(self._action_reply(False, "BUSY", "transition in progress"))
+                    return resp
+                self._command_queue.put((op_name, target, action))
+                resp.success = True
+                resp.message = json.dumps(
+                    self._action_reply(True, "ACCEPTED", f"queued {op_name}:{target}:{action or ''}"),
+                )
+                return resp
+            return _cb
+
+        self._supervisor_services.append(node.create_service(Trigger, "/supervisor/status", make_status_cb()))
+        for mode in VALID_MODES:
+            srv_name = f"/supervisor/mode/{mode.lower()}"
+            self._supervisor_services.append(
+                node.create_service(Trigger, srv_name, make_enqueue_cb("mode", mode)),
+            )
+        for layer_id in LAYER_MODULES:
+            for action in ("start", "stop", "restart"):
+                srv_name = f"/supervisor/layer/{layer_id}/{action}"
+                self._supervisor_services.append(
+                    node.create_service(Trigger, srv_name, make_enqueue_cb("layer", layer_id, action)),
+                )
+        report("INFO", "Registered /supervisor/* Trigger control services.")
+
+    def _drain_commands(self):
+        while not self._command_queue.empty() and not self.should_stop():
+            try:
+                op_name, target, action = self._command_queue.get_nowait()
+            except queue.Empty:
+                break
+            if op_name == "mode":
+                res = self.set_operation_mode(target)
+                report("INFO" if res["ok"] else "WARN", f"Mode {target}: {res['code']} ({res['message']})")
+            elif op_name == "layer":
+                res = self.layer_action(target, action)
+                report("INFO" if res["ok"] else "WARN", f"Layer {target}/{action}: {res['code']} ({res['message']})")
 
     def health_summary(self):
         return {stage: dict(info) for stage, info in self.module_status.items()}
@@ -364,9 +975,10 @@ class Startup:
         return self.spawn(stage, ["ros2", "run", package, executable])
 
     def stop(self, stage):
-        process = self.children.pop(stage, None)
+        process = self.children.get(stage)
         if process is not None:
             stop_group(process)
+            self.children.pop(stage, None)
             report("STOP", stage)
 
     def launch_ready(self, stage, package, filename, topics, *, executable=False, **arguments):
@@ -671,6 +1283,8 @@ class Startup:
                 self.stop(stage)
             return
 
+        if stage in self.manually_stopped:
+            return
         if stage in self.recovery_queue or stage in self.waiting_reconnect:
             return
 
@@ -775,7 +1389,12 @@ class Startup:
         suspended = self.suspended_dependents.pop(stage, [])
         order = {dep: idx for idx, dep in enumerate(STAGE_DEPENDENTS.get(stage, ()))}
         for dep in sorted(suspended, key=lambda name: order.get(name, len(order))):
-            if dep in self.children or dep not in self.specs or self.should_stop():
+            if (
+                dep in self.children
+                or dep not in self.specs
+                or dep in self.manually_stopped
+                or self.should_stop()
+            ):
                 continue
             spec = self.specs[dep]
             inputs_only = spec["required"] - spec["outputs"]
@@ -795,14 +1414,17 @@ class Startup:
                 self._schedule_recovery(dep, f"restore failed after {stage} recovery")
 
     def supervise(self):
-        while (self.children or self.recovery_queue or self.waiting_reconnect) and not self.should_stop():
+        while (
+            self.children or self.recovery_queue or self.waiting_reconnect or not self._command_queue.empty()
+        ) and not self.should_stop():
             self.readiness.tick()
+            self._drain_commands()
             now = time.monotonic()
             if self.diagnostics is not None:
                 self.diagnostics.poll()
                 self._check_late_discovery()
                 for stage in list(self.waiting_reconnect):
-                    if self._upstream_pending(stage):
+                    if stage in self.manually_stopped or self._upstream_pending(stage):
                         continue
                     phys_ok, _ = self.diagnostics.is_stage_physically_ready(
                         stage, self._required_devices_for_stage(stage),
@@ -877,6 +1499,9 @@ class Startup:
             for stage, due in list(self.recovery_queue.items()):
                 if self.should_stop():
                     break
+                if stage in self.manually_stopped:
+                    self.recovery_queue.pop(stage, None)
+                    continue
                 if now >= due:
                     self.recovery_queue.pop(stage, None)
                     self._attempt_recovery(stage)
@@ -903,6 +1528,7 @@ def parse_args():
     parser.add_argument("--recovery-cooldown", type=float, default=2.0, help="Seconds to wait before restarting a failed module.")
     parser.add_argument("--esp-port", help="Optional stable ESP or Hoverboard serial alias or by-id/by-path link.")
     parser.add_argument("--lidar-port", help="Stable LiDAR serial alias or by-id/by-path link.")
+    parser.add_argument("--default-map", help="Optional default map YAML path for NAVIGATION mode.")
     for role, serial in zip(CAMERA_ROLES, DEFAULT_SERIALS):
         parser.add_argument(f"--{role}-serial", default=serial)
     args = parser.parse_args()
@@ -946,6 +1572,7 @@ def main():
                 return 1
             logs = Path(tempfile.mkdtemp(prefix="session-", dir=runtime))
             startup = Startup(workspace, logs, readiness, args)
+            startup.register_supervisor_services(node)
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, startup.requested_stop)
             esp, lidar, cameras = preflight(args)
