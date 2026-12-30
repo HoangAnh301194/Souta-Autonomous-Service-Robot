@@ -185,3 +185,12 @@ and `/tmp/souta-phase2-orin-integrity.log`.
 - **WARN:** Pre-existing `anyio` pytest plugin mismatch on Orin and old `flake8`/`pep257` lint failures cause `colcon test` to fail (use `deploy_update.sh --no-test` and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` for targeted tests).
 - **PENDING (hands-on physical):** Physical USB unplug/replug (1 Astra + 2/3 Astra cold boot + LiDAR) and 3× physical power-off cold-boot cycles; `sudo` password/SSH rollback already verified.
 - **Verdict:** **Software & OS-level M4 (M4.1–M4.5 + M2 integration) is READY**, running live in Product Mode at `b684c25`. Before starting M5 (Hoverboard/Nav2/motor), complete the quick hands-on physical USB unplug/replug & power-cycle checks.
+
+## M5.1 — Unified Robot Supervisor & Operation Mode Management (`f5970d1`)
+- **Status:** **PASS (motor-locked)** — details in [M5_SUPERVISOR.md](M5_SUPERVISOR.md).
+- **Supervisor Core (`24c1bb6`):** Extended `deploy/robot_startup.py` with Operation Modes (`NAVIGATION`, `SLAM_MAPPING`, `MAINTENANCE`), 19 `std_srvs/srv/Trigger` services under `/supervisor/*`, default map YAML/image validation & persistence, `manually_stopped` recovery guard, `CORE_PROTECTED` Layer 5 stop, and backward-compatible M5 fields in `health.json`.
+- **Kiosk Client (`f5970d1`):** Implemented in parallel with Codex CLI; added Operation Mode card (1024×600), async `/supervisor/*` routing in `ros_node.py`, and direct Supervisor layer sync in `ros2_system.py` / `startup_health.py`.
+- **Cross-Review:** Codex CLI (`read-only`) caught 3 CRITICAL, 3 MEDIUM, 1 LOW findings; all fixed and covered by `deploy/tests/test_supervisor_modes.py`.
+- **PC Gate:** `deploy/tests` 48/48 PASS, `test_systemd.sh` 11/11 PASS, `robot_ui` offscreen 29/29 PASS (with ROS sourced), `colcon build robot_ui` PASS (1.36s).
+- **Orin Deployment & Runtime (`f5970d1`):** Deployed via `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 bash deploy/deploy_update.sh --health-timeout 90` (selective `robot_ui` 4.08s, 14/14 validation tests, `souta-robot.service` active/enabled, `workspace=MATCH`). 9/9 modules `HEALTHY`, 19/19 `/supervisor/*` services live, `motor_locked=True`, 3× real `NAVIGATION ↔ SLAM_MAPPING` cycles PASS (`NAV→SLAM`: 5.52–7.02s with `/map` pub=1; `SLAM→NAV`: 0.50s with 0 orphan `slam_toolbox`; RAM `2977→2986 MiB`).
+- **Deferred to M5.2+:** Real Hoverboard/ESP32 drive bridge, Nav2 motor actuation, physical-motion map capture/localization acceptance, and splitting mission nodes out of `backend.launch.py`.
