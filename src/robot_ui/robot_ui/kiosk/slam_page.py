@@ -620,8 +620,8 @@ class SlamMapPage(QWidget):
 
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 16)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 8, 16, 8)
+        root.setSpacing(6)
 
         # 1. Header Bar
         header = QHBoxLayout()
@@ -998,8 +998,8 @@ class SlamMapPage(QWidget):
         folder_card = QFrame()
         folder_card.setObjectName("slamControlCard")
         folder_l = QVBoxLayout(folder_card)
-        folder_l.setContentsMargins(12, 10, 12, 10)
-        folder_l.setSpacing(6)
+        folder_l.setContentsMargins(10, 8, 10, 8)
+        folder_l.setSpacing(4)
 
         self.lbl_folder_path = QLabel(f"Thư mục: {self._current_map_dir}")
         self.lbl_folder_path.setObjectName("slamFolderPathLabel")
@@ -1027,8 +1027,8 @@ class SlamMapPage(QWidget):
         list_card = QFrame()
         list_card.setObjectName("slamControlCard")
         list_l = QVBoxLayout(list_card)
-        list_l.setContentsMargins(12, 10, 12, 10)
-        list_l.setSpacing(6)
+        list_l.setContentsMargins(10, 8, 10, 8)
+        list_l.setSpacing(4)
 
         list_title = QLabel("CHỌN MAP VẬN HÀNH:")
         list_title.setObjectName("slamSaveTitle")
@@ -1058,7 +1058,7 @@ class SlamMapPage(QWidget):
         right_l.addWidget(list_card, 1)
 
         # Big Apply & Return CTA
-        self.btn_apply_map = QPushButton("ÁP DỤNG MAP & VỀ ADMIN")
+        self.btn_apply_map = QPushButton("ÁP DỤNG MAP && VỀ ADMIN")
         self.btn_apply_map.setObjectName("slamApplyButton")
         self.btn_apply_map.setCursor(Qt.PointingHandCursor)
         self.btn_apply_map.setFixedHeight(54)

@@ -2136,56 +2136,68 @@ class NavigationPage(QWidget):
         left_box = QVBoxLayout()
         left_box.setSpacing(6)
 
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(6)
+        toolbar_row1 = QHBoxLayout()
+        toolbar_row1.setSpacing(6)
+        toolbar_row2 = QHBoxLayout()
+        toolbar_row2.setSpacing(6)
 
-        self.btn_pick_mode = QPushButton("Chấm điểm trên Map: OFF")
+        self.btn_pick_mode = QPushButton("Chấm điểm: OFF")
         self.btn_pick_mode.setObjectName("navToolBtn")
+        self.btn_pick_mode.setMinimumHeight(38)
         self.btn_pick_mode.clicked.connect(self._toggle_batch_pick_mode)
 
         self.btn_undo_wp = QPushButton("Hoàn tác")
         self.btn_undo_wp.setObjectName("navToolBtn")
+        self.btn_undo_wp.setMinimumHeight(38)
         self.btn_undo_wp.clicked.connect(self._undo_batch_waypoint)
 
         self.btn_clear_wp = QPushButton("Xóa hết")
         self.btn_clear_wp.setObjectName("navToolBtn")
+        self.btn_clear_wp.setMinimumHeight(38)
         self.btn_clear_wp.clicked.connect(self._clear_batch_waypoints)
 
-        self.btn_patrol_capture_start = QPushButton("📸 Điểm gốc")
+        self.btn_patrol_capture_start = QPushButton("Điểm gốc")
         self.btn_patrol_capture_start.setObjectName("navToolBtn")
+        self.btn_patrol_capture_start.setMinimumHeight(38)
         self.btn_patrol_capture_start.setToolTip("Lưu vị trí cất máy hiện tại của robot làm điểm xuất phát (khoihanh)")
         self.btn_patrol_capture_start.clicked.connect(self._capture_current_pose_as_start)
 
-        self.btn_patrol_relocalize = QPushButton("🎯 Định vị gốc")
+        self.btn_patrol_relocalize = QPushButton("Định vị gốc")
         self.btn_patrol_relocalize.setObjectName("navToolBtn")
+        self.btn_patrol_relocalize.setMinimumHeight(38)
         self.btn_patrol_relocalize.setToolTip("Phát /initialpose khôi phục định vị AMCL về điểm xuất phát đã lưu (không lái xe)")
         self.btn_patrol_relocalize.clicked.connect(self._relocalize_to_start_pose)
 
-        self.btn_patrol_capture_standby = QPushButton("📸 Lưu trạm chờ")
+        self.btn_patrol_capture_standby = QPushButton("Lưu trạm chờ")
         self.btn_patrol_capture_standby.setObjectName("navToolBtn")
+        self.btn_patrol_capture_standby.setMinimumHeight(38)
         self.btn_patrol_capture_standby.setToolTip("Lưu vị trí thông thoáng hiện tại của robot làm Trạm Chờ (tram_cho)")
         self.btn_patrol_capture_standby.clicked.connect(self._capture_current_pose_as_standby)
 
-        self.btn_patrol_navigate_standby = QPushButton("🚏 Về trạm chờ")
+        self.btn_patrol_navigate_standby = QPushButton("Về trạm chờ")
         self.btn_patrol_navigate_standby.setObjectName("navToolBtn")
+        self.btn_patrol_navigate_standby.setMinimumHeight(38)
         self.btn_patrol_navigate_standby.setToolTip("Nav2 tự động lái robot về Trạm Chờ thông thoáng ngoài tường")
         self.btn_patrol_navigate_standby.clicked.connect(self._navigate_to_standby_pose)
 
-        toolbar.addWidget(self.btn_pick_mode)
-        toolbar.addWidget(self.btn_undo_wp)
-        toolbar.addWidget(self.btn_clear_wp)
-        toolbar.addStretch(1)
-        toolbar.addWidget(self.btn_patrol_capture_start)
-        toolbar.addWidget(self.btn_patrol_relocalize)
-        toolbar.addWidget(self.btn_patrol_capture_standby)
-        toolbar.addWidget(self.btn_patrol_navigate_standby)
-        left_box.addLayout(toolbar)
+        toolbar_row1.addWidget(self.btn_pick_mode)
+        toolbar_row1.addWidget(self.btn_undo_wp)
+        toolbar_row1.addWidget(self.btn_clear_wp)
+        toolbar_row1.addStretch(1)
+        toolbar_row2.addWidget(self.btn_patrol_capture_start)
+        toolbar_row2.addWidget(self.btn_patrol_relocalize)
+        toolbar_row2.addWidget(self.btn_patrol_capture_standby)
+        toolbar_row2.addWidget(self.btn_patrol_navigate_standby)
+        toolbar_row2.addStretch(1)
+        left_box.addLayout(toolbar_row1)
+        left_box.addLayout(toolbar_row2)
 
         self.patrol_map_widget = InteractiveNavMapWidget(self.icons.get("goal"))
         self.patrol_map_widget.waypoint_picked.connect(self._on_waypoint_picked_on_map)
         left_box.addWidget(self.patrol_map_widget, 1)
 
-        lbl_hint = QLabel("Bật 'Chấm điểm trên Map: ON' rồi chạm lên bản đồ để thêm lần lượt khoihanh -> diem1 -> diem2...")
+        lbl_hint = QLabel("Bật 'Chấm điểm: ON' rồi chạm bản đồ để thêm điểm...")
+        lbl_hint.setWordWrap(True)
         lbl_hint.setStyleSheet("color: #64748b; font-size: 11px;")
         left_box.addWidget(lbl_hint)
 
@@ -2253,7 +2265,7 @@ class NavigationPage(QWidget):
         self.btn_load_yaml.setObjectName("navToolBtn")
         self.btn_load_yaml.clicked.connect(lambda: self._load_patrol_from_yaml(silent=False))
 
-        self.btn_save_yaml = QPushButton("LƯU & ÁP DỤNG")
+        self.btn_save_yaml = QPushButton("LƯU && ÁP DỤNG")
         self.btn_save_yaml.setStyleSheet("""
             QPushButton {
                 background: #2563eb;
@@ -2378,7 +2390,7 @@ class NavigationPage(QWidget):
         enabled = not self.patrol_map_widget._pick_mode
         self.patrol_map_widget.set_pick_mode(enabled)
         self.btn_pick_mode.setProperty("toggled_on", "true" if enabled else "false")
-        self.btn_pick_mode.setText(f"Chấm điểm trên Map: {'ON' if enabled else 'OFF'}")
+        self.btn_pick_mode.setText(f"Chấm điểm: {'ON' if enabled else 'OFF'}")
         self.btn_pick_mode.style().unpolish(self.btn_pick_mode)
         self.btn_pick_mode.style().polish(self.btn_pick_mode)
         if enabled:
