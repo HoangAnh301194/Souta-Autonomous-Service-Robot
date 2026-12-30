@@ -842,9 +842,20 @@ class Startup:
                     continue
                 if process.poll() is not None:
                     if stage == "kiosk" and process.returncode == 0:
-                        report("INFO", "kiosk exited cleanly (0); marking DISABLED.")
-                        self.stop(stage)
-                        self.set_state(stage, STATE_DISABLED, "exited cleanly")
+                        kiosk_log = self.logs / "kiosk.log"
+                        crashed_child = False
+                        try:
+                            if kiosk_log.is_file():
+                                crashed_child = "process has died" in kiosk_log.read_text(encoding="utf-8", errors="ignore")
+                        except OSError:
+                            crashed_child = False
+                        if not crashed_child:
+                            report("INFO", "kiosk exited cleanly (0); marking DISABLED.")
+                            self.stop(stage)
+                            self.set_state(stage, STATE_DISABLED, "exited cleanly")
+                            continue
+                        report("FAIL", "kiosk launch exited (0) after child process died.")
+                        self._schedule_recovery(stage, "kiosk child process crashed")
                         continue
                     report("FAIL", f"{stage} exited ({process.returncode}).")
                     self._schedule_recovery(stage, f"process exited ({process.returncode})")
