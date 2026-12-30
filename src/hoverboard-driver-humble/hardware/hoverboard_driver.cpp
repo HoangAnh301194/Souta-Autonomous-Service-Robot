@@ -212,7 +212,7 @@ namespace hoverboard_driver
       }
       if (param.get_name() == "f")
       {
-        pid_config.p = param.as_double();
+        pid_config.f = param.as_double();
         RCLCPP_INFO(get_logger(), "new value for PID F: %f", pid_config.f);
       }
       if (param.get_name() == "i_clamp_min")
@@ -588,9 +588,9 @@ namespace hoverboard_driver
         hardware_publisher->publish_curr(left_wheel, (double)msg.left_dc_curr / 100.0);
         hardware_publisher->publish_curr(right_wheel, (double)msg.right_dc_curr / 100.0);
 
-        // Convert RPM to RAD/S
-        hw_velocities_[left_wheel] = direction_correction * (abs(msg.speedL_meas) * 0.10472);
-        hw_velocities_[right_wheel] = direction_correction * (abs(msg.speedR_meas) * 0.10472);
+        // Convert RPM to RAD/S (preserve sign for direction/odometry feedback)
+        hw_velocities_[left_wheel] = direction_correction * (msg.speedL_meas * 0.10472);
+        hw_velocities_[right_wheel] = direction_correction * (msg.speedR_meas * 0.10472);
         hardware_publisher->publish_vel(left_wheel, hw_velocities_[left_wheel]);
         hardware_publisher->publish_vel(right_wheel, hw_velocities_[right_wheel]);
 
@@ -669,7 +669,7 @@ namespace hoverboard_driver
     // calculate PID values
     double pid_outputs[2];
     pid_outputs[0] = pids[0](hw_velocities_[left_wheel], hw_commands_[left_wheel], period);
-    pid_outputs[1] = pids[1](hw_velocities_[left_wheel], hw_commands_[right_wheel], period);
+    pid_outputs[1] = pids[1](hw_velocities_[right_wheel], hw_commands_[right_wheel], period);
     (void)pid_outputs;
 
     // Convert PID outputs in RAD/S to RPM
