@@ -252,9 +252,9 @@ def test_renders_peripheral_rows_warning_and_details(qapp, monkeypatch, peripher
     hw_panel = hw_screen.peripheral_panel
     assert hw_panel.btn_rescan is None
     assert set(hw_panel._rows) == {"audio", "lidar", "imu"}
-    assert hw_panel._rows["lidar"]["pill_phys"].text() == "CONNECTED"
-    assert hw_panel._rows["lidar"]["pill_drv"].text() == "FAILED"
-    assert hw_panel._rows["lidar"]["pill_ros"].text() == "DEGRADED"
+    assert hw_panel._rows["lidar"]["pill_phys"].text() == "PHY: CONNECTED"
+    assert hw_panel._rows["lidar"]["pill_drv"].text() == "DRV: FAILED"
+    assert hw_panel._rows["lidar"]["pill_ros"].text() == "ROS: DEGRADED"
     assert "12.5 Hz" in hw_panel._rows["lidar"]["sub"].text()
     hw_panel._refresh_timer.stop()
 

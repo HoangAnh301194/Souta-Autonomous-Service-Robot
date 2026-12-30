@@ -8,7 +8,6 @@ from typing import Any, Optional
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QDialog,
-    QDialogButtonBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -190,29 +189,107 @@ class PeripheralDiagnosticsPanel(QWidget):
         if not device:
             return
         dialog = QDialog(self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        dialog.setModal(True)
         dialog.setWindowTitle(f"Chi tiết thiết bị: {device.get('name', device_key)}")
-        dialog.resize(620, 320)
+        dialog.setFixedSize(680, 380)
+        dialog.setStyleSheet(f"""
+            QDialog {{
+                background-color: {KioskTheme.COLOR_SURFACE};
+                border: 2px solid {KioskTheme.COLOR_ACCENT};
+                border-radius: 12px;
+            }}
+            QLabel {{
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+            }}
+            QPlainTextEdit {{
+                background-color: {KioskTheme.COLOR_SURFACE_ALT};
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                border-radius: 8px;
+                padding: 10px;
+                font-size: 13px;
+            }}
+        """)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        title_lbl = QLabel(f"Chi tiết: {device.get('name', device_key)}")
+        title_lbl.setTextFormat(Qt.PlainText)
+        title_lbl.setStyleSheet(
+            f"color: {KioskTheme.COLOR_ACCENT}; font-size: 16px; font-weight: 800;"
+        )
+        header.addWidget(title_lbl, 1)
+
+        btn_x = QPushButton("✕")
+        btn_x.setFixedSize(44, 44)
+        btn_x.setCursor(Qt.PointingHandCursor)
+        btn_x.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {KioskTheme.COLOR_SURFACE_ALT};
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                border-radius: 8px;
+                font-size: 18px;
+                font-weight: 800;
+            }}
+            QPushButton:pressed {{
+                background-color: {KioskTheme.COLOR_CRITICAL};
+                color: #FFFFFF;
+            }}
+        """)
+        btn_x.clicked.connect(dialog.reject)
+        header.addWidget(btn_x)
+        layout.addLayout(header)
 
         hint = default_hint_for_device(device)
         lines = [
-            f"Thiết bị: {device.get('name', device_key)} ({device_key})",
-            f"Giao tiếp: {device.get('interface', '—')} · Path: {device.get('device_path') or '—'}",
-            f"Identity mong đợi: {device.get('expected_identity') or '—'}",
-            f"Physical: {device.get('physical_status')} · Comm: {device.get('comm_status')} · Driver: {device.get('driver_status')} · ROS: {device.get('ros_status')}",
-            f"Recovery: {device.get('recovery_status')} · Disconnect: {device.get('disconnect_count', 0)} · Retry: {device.get('retry_count', 0)}",
-            f"Lỗi gần nhất: {device.get('last_error') or 'Không có'}",
-            f"Gợi ý xử lý: {hint}",
+            f"Thiết bị          : {device.get('name', device_key)} ({device_key})",
+            f"Giao tiếp         : {device.get('interface', '—')}",
+            f"Đường dẫn         : {device.get('device_path') or '—'}",
+            f"Identity mong đợi : {device.get('expected_identity') or '—'}",
+            f"Tầng Physical     : {device.get('physical_status')}",
+            f"Tầng Comm         : {device.get('comm_status')}",
+            f"Tầng Driver       : {device.get('driver_status')}",
+            f"Tầng ROS          : {device.get('ros_status')}",
+            f"Recovery          : {device.get('recovery_status')}  |  Disconnect: {device.get('disconnect_count', 0)}  |  Retry: {device.get('retry_count', 0)}",
+            "",
+            f"Lỗi gần nhất      : {device.get('last_error') or 'Không có'}",
+            f"Gợi ý xử lý       : {hint}",
         ]
         editor = QPlainTextEdit()
         editor.setReadOnly(True)
         editor.setPlainText("\n".join(lines))
-        layout.addWidget(editor)
+        layout.addWidget(editor, 1)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
-        buttons.rejected.connect(dialog.reject)
-        buttons.accepted.connect(dialog.accept)
-        layout.addWidget(buttons)
+        btn_close = QPushButton("ĐÓNG")
+        btn_close.setMinimumHeight(48)
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {KioskTheme.COLOR_ACCENT};
+                color: #0B111A;
+                border: none;
+                border-radius: 8px;
+                font-size: 14px;
+                font-weight: 800;
+            }}
+            QPushButton:pressed {{
+                background-color: #FFD480;
+            }}
+        """)
+        btn_close.clicked.connect(dialog.accept)
+        layout.addWidget(btn_close)
+
+        top = self.window()
+        if top is not None:
+            geo = top.geometry()
+            x = geo.x() + max(0, (geo.width() - dialog.width()) // 2)
+            y = geo.y() + max(0, (geo.height() - dialog.height()) // 2)
+            dialog.move(x, y)
         dialog.exec_()
 
     def update_snapshot(self, snapshot: dict[str, Any]) -> None:
@@ -315,9 +392,9 @@ class PeripheralDiagnosticsPanel(QWidget):
                 )
                 header_row.addWidget(lbl_name, 1)
 
-                pill_phys = StatusPill(phys, _peripheral_pill_status(phys, active=active))
-                pill_drv = StatusPill(driver, map_m4_state_to_health_status(driver, active=active))
-                pill_ros = StatusPill(ros, map_m4_state_to_health_status(ros, active=active))
+                pill_phys = StatusPill(f"PHY: {phys}", _peripheral_pill_status(phys, active=active))
+                pill_drv = StatusPill(f"DRV: {driver}", map_m4_state_to_health_status(driver, active=active))
+                pill_ros = StatusPill(f"ROS: {ros}", map_m4_state_to_health_status(ros, active=active))
                 header_row.addWidget(pill_phys)
                 header_row.addWidget(pill_drv)
                 header_row.addWidget(pill_ros)
@@ -357,9 +434,9 @@ class PeripheralDiagnosticsPanel(QWidget):
 
             row_info = self._rows[key]
             row_info["name"].setText(str(device.get("name", key)))
-            row_info["pill_phys"].set_status(phys, _peripheral_pill_status(phys, active=active))
-            row_info["pill_drv"].set_status(driver, map_m4_state_to_health_status(driver, active=active))
-            row_info["pill_ros"].set_status(ros, map_m4_state_to_health_status(ros, active=active))
+            row_info["pill_phys"].set_status(f"PHY: {phys}", _peripheral_pill_status(phys, active=active))
+            row_info["pill_drv"].set_status(f"DRV: {driver}", map_m4_state_to_health_status(driver, active=active))
+            row_info["pill_ros"].set_status(f"ROS: {ros}", map_m4_state_to_health_status(ros, active=active))
 
             meta_line = (
                 f"{device.get('interface', '—')} · {device.get('device_path') or '—'} · "
