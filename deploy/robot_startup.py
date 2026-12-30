@@ -23,12 +23,13 @@ RGB = "/ai_camera/color/image_raw"
 OBSTACLE = {"front": "/scan_obstacles", "rear": "/rear_scan_obstacle"}
 TRACKING = "/yolo/tracking"
 POSE = "/pose/wave_detected"
+PERSON_DIST = "/mission/person_distance_preview"
 STATUS = "/robot_status"
 IMU = "/imu/data"
 MAP = "/map"
 
 # Event topics publish irregularly and must not be flagged stale by silence.
-EVENT_TOPICS = frozenset()
+EVENT_TOPICS = frozenset({PERSON_DIST})
 
 # Module health states (M4.1 / Cold Boot USB Recovery).
 STATE_HEALTHY = "HEALTHY"
@@ -67,7 +68,7 @@ LAYER_MODULES = {
     "layer1b": ("motion",),
     "layer2": ("localization",),
     "layer3": ("slam",),
-    "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose"),
+    "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose", "person-depth"),
     "layer5": ("backend",),
 }
 LAYER_STOP_ORDER = {
@@ -76,7 +77,7 @@ LAYER_STOP_ORDER = {
     "layer1b": ("motion",),
     "layer2": ("localization",),
     "layer3": ("slam",),
-    "layer4": ("pose", "yolo", "rear-obstacles", "front-obstacles", "cameras"),
+    "layer4": ("pose", "person-depth", "yolo", "rear-obstacles", "front-obstacles", "cameras"),
     "layer5": ("backend",),
 }
 LAYER_START_ORDER = {
@@ -85,7 +86,7 @@ LAYER_START_ORDER = {
     "layer1b": ("motion",),
     "layer2": ("localization",),
     "layer3": ("slam",),
-    "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose"),
+    "layer4": ("cameras", "front-obstacles", "rear-obstacles", "yolo", "pose", "person-depth"),
     "layer5": ("backend",),
 }
 
@@ -1346,6 +1347,26 @@ class Startup:
                     self.waiting_reconnect["pose"] = ["ai_rgb"]
                     self.set_state("pose", STATE_MISSING, "ai_rgb/yolo missing at startup; waiting reconnect", retries=0)
                     report("WAIT", "RTMPose: waiting for ai_rgb/yolo reconnect.")
+
+            # Start rough person depth localizer when YOLO + AI depth are live.
+            localizer_dir = self.workspace / "src/person_depth_localizer"
+            if localizer_dir.is_dir():
+                self._record_spec(
+                    "person-depth", "person_depth_localizer", "rough_localizer",
+                    [], {TRACKING, DEPTH["ai"]}, executable=True,
+                )
+                if tracking and DEPTH["ai"] in ready_cameras:
+                    proc_pd = self.launch_executable("person-depth", "person_depth_localizer", "rough_localizer")
+                    if proc_pd is not None:
+                        self.set_state("person-depth", STATE_HEALTHY, "process started", retries=0)
+                        self.healthy_since["person-depth"] = time.monotonic()
+                    else:
+                        self.set_state("person-depth", STATE_FAILED, "failed to start")
+                else:
+                    self.waiting_reconnect["person-depth"] = ["ai_rgb", "astra_ai"]
+                    self.set_state("person-depth", STATE_MISSING, "waiting for yolo/astra_ai", retries=0)
+            else:
+                self.set_state("person-depth", STATE_DISABLED, "person_depth_localizer package absent", retries=0)
 
         backend_ready = self.launch_ready(
             "backend", "robot_bringup", "backend.launch.py", [STATUS],

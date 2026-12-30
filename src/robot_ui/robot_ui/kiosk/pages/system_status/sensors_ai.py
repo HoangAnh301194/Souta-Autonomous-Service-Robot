@@ -284,14 +284,14 @@ class SensorsAIDetailScreen(QWidget):
             self.header.set_status("CHƯA SẴN SÀNG", HealthStatus.CRITICAL)
 
     def _launch_rqt_image_view(self, topic: str) -> None:
-        """Launch rqt_image_view process detached in background."""
-        ros_domain = os.environ.get("ROS_DOMAIN_ID", "94")
-        disp = os.environ.get("DISPLAY", ":0")
-        cmd = (
-            f"source /opt/ros/humble/setup.bash && export ROS_DOMAIN_ID={ros_domain} "
-            f"&& export DISPLAY={disp} && ros2 run rqt_image_view rqt_image_view {shlex.quote(topic)}"
-        )
-        try:
-            subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+        """Open in-Kiosk frameless camera preview dialog (touch-closable, no WM needed)."""
+        from robot_ui.kiosk.pages.system_status.camera_preview import CameraPreviewDialog
+
+        titles = {
+            "/front_camera/depth/image_raw": "Camera Trước (Depth)",
+            "/rear_camera/depth/image_raw": "Camera Sau (Depth)",
+            "/ai_camera/color/image_raw": "Camera AI (RGB)",
+            "/pose/image_debug": "RTMPose Debug (Skeleton)",
+        }
+        dlg = CameraPreviewDialog(topic, title=titles.get(topic, topic), parent=self)
+        dlg.exec_()

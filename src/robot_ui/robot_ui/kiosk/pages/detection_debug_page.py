@@ -381,12 +381,15 @@ class DetectionDebugPage(QWidget):
         root.addLayout(split_row, stretch=1)
 
     def _launch_rqt_pose(self) -> None:
-        """Launch rqt_image_view for pose debug stream detached."""
-        cmd = "source /opt/ros/humble/setup.bash && rqt_image_view /pose/image_debug"
-        try:
-            subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+        """Open in-Kiosk frameless RTMPose preview dialog (touch-closable, no WM needed)."""
+        from robot_ui.kiosk.pages.system_status.camera_preview import CameraPreviewDialog
+
+        dlg = CameraPreviewDialog(
+            "/pose/image_debug",
+            title="RTMPose Debug (Skeleton)",
+            parent=self,
+        )
+        dlg.exec_()
 
     def set_active(self, active: bool) -> None:
         """Kích hoạt hoặc tắt cập nhật UI khi trang hiển thị."""
