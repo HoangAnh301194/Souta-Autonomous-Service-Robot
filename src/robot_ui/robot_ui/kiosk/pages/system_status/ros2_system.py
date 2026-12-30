@@ -289,7 +289,7 @@ class ROS2SystemDetailScreen(QWidget):
 
         for f_key, f_label in filters:
             btn_f = QPushButton(f_label)
-            btn_f.setFixedHeight(28)
+            btn_f.setFixedHeight(38)
             btn_f.setCursor(Qt.PointingHandCursor)
             btn_f.clicked.connect(lambda _, k=f_key: self._set_log_filter(k))
             filter_bar.addWidget(btn_f)
@@ -298,14 +298,14 @@ class ROS2SystemDetailScreen(QWidget):
         filter_bar.addStretch()
 
         self.btn_autoscroll = QPushButton("Cuộn: BẬT")
-        self.btn_autoscroll.setFixedHeight(28)
+        self.btn_autoscroll.setFixedHeight(38)
         self.btn_autoscroll.setCursor(Qt.PointingHandCursor)
         self.btn_autoscroll.clicked.connect(self._toggle_autoscroll)
         self._update_autoscroll_style()
         filter_bar.addWidget(self.btn_autoscroll)
 
         btn_clear = QPushButton("Xóa Log")
-        btn_clear.setFixedHeight(28)
+        btn_clear.setFixedHeight(38)
         btn_clear.setCursor(Qt.PointingHandCursor)
         btn_clear.setStyleSheet(f"""
             QPushButton {{

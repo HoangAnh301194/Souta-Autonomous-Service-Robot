@@ -396,7 +396,7 @@ class TouchMapNameDialog(QDialog):
         for tag in ("tang1", "tang2", "tang3", "lab", "sanh", "kho", "_"):
             btn_tag = QPushButton(tag)
             btn_tag.setObjectName("touchPresetBtn")
-            btn_tag.setFixedHeight(30)
+            btn_tag.setFixedHeight(38)
             btn_tag.clicked.connect(lambda checked=False, val=tag: self._append_tag(val))
             preset_row.addWidget(btn_tag)
         layout.addLayout(preset_row)
@@ -631,7 +631,8 @@ class SlamMapPage(QWidget):
         self.home_button = QPushButton()
         self.home_button.setObjectName("slamHomeButton")
         self.home_button.setCursor(Qt.PointingHandCursor)
-        self.home_button.setFixedSize(46, 46)
+        self.home_button.setMinimumWidth(62)
+        self.home_button.setFixedHeight(46)
         self.home_button.setToolTip("Về màn hình chính")
         home_icon = self.icons.get("home")
         if home_icon and Path(home_icon).is_file():
@@ -933,12 +934,12 @@ class SlamMapPage(QWidget):
         for p in presets:
             btn_p = QPushButton(p)
             btn_p.setObjectName("slamPresetButton")
-            btn_p.setFixedHeight(32)
+            btn_p.setFixedHeight(38)
             btn_p.clicked.connect(lambda checked=False, val=p: self.edt_map_name.setText(val))
             quick_row.addWidget(btn_p)
         btn_clear = QPushButton("Xóa")
         btn_clear.setObjectName("slamPresetButton")
-        btn_clear.setFixedHeight(32)
+        btn_clear.setFixedHeight(38)
         btn_clear.clicked.connect(self.edt_map_name.clear)
         quick_row.addWidget(btn_clear)
         save_l.addLayout(quick_row)

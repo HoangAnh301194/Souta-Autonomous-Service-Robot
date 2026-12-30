@@ -1881,7 +1881,8 @@ class NavigationPage(QWidget):
         chips_bar.addStretch(1)
 
         # Nút Chụp & Khôi phục vị trí gốc (khoihanh) cho bản đồ
-        self.btn_capture_start_pose = QPushButton("📸 LƯU ĐIỂM GỐC")
+        self.btn_capture_start_pose = QPushButton("LƯU ĐIỂM GỐC")
+        self.btn_capture_start_pose.setMinimumHeight(38)
         self.btn_capture_start_pose.setObjectName("navToolBtn")
         self.btn_capture_start_pose.setCursor(Qt.PointingHandCursor)
         self.btn_capture_start_pose.setStyleSheet("""
@@ -1905,9 +1906,11 @@ class NavigationPage(QWidget):
         self.btn_capture_start_pose.clicked.connect(self._capture_current_pose_as_start)
         chips_bar.addWidget(self.btn_capture_start_pose)
 
-        self.btn_relocalize_start_pose = QPushButton("🎯 VỀ ĐIỂM GỐC")
+        self.btn_relocalize_start_pose = QPushButton("VỀ ĐIỂM GỐC")
         self.btn_relocalize_start_pose.setObjectName("navToolBtn")
         self.btn_relocalize_start_pose.setCursor(Qt.PointingHandCursor)
+        self.btn_relocalize_start_pose.setMinimumHeight(38)
+        self.btn_relocalize_start_pose.hide()  # Deduplicated: kept in bottom action bar next to 2D Pose Estimate.
         self.btn_relocalize_start_pose.setStyleSheet("""
             QPushButton {
                 background: #064e3b;
@@ -1930,8 +1933,9 @@ class NavigationPage(QWidget):
         chips_bar.addWidget(self.btn_relocalize_start_pose)
 
         # Nút Trạm Chờ (tram_cho) thông thoáng an toàn cho Nav2
-        self.btn_capture_standby_pose = QPushButton("📸 LƯU TRẠM CHỜ")
+        self.btn_capture_standby_pose = QPushButton("LƯU TRẠM CHỜ")
         self.btn_capture_standby_pose.setObjectName("navToolBtn")
+        self.btn_capture_standby_pose.setMinimumHeight(38)
         self.btn_capture_standby_pose.setCursor(Qt.PointingHandCursor)
         self.btn_capture_standby_pose.setStyleSheet("""
             QPushButton {
@@ -1954,7 +1958,8 @@ class NavigationPage(QWidget):
         self.btn_capture_standby_pose.clicked.connect(self._capture_current_pose_as_standby)
         chips_bar.addWidget(self.btn_capture_standby_pose)
 
-        self.btn_navigate_standby_pose = QPushButton("🚏 VỀ TRẠM CHỜ")
+        self.btn_navigate_standby_pose = QPushButton("VỀ TRẠM CHỜ")
+        self.btn_navigate_standby_pose.setMinimumHeight(38)
         self.btn_navigate_standby_pose.setObjectName("navToolBtn")
         self.btn_navigate_standby_pose.setCursor(Qt.PointingHandCursor)
         self.btn_navigate_standby_pose.setStyleSheet("""
@@ -2079,12 +2084,14 @@ class NavigationPage(QWidget):
 
         self.btn_initial_pose = QPushButton("2D POSE ESTIMATE")
         self.btn_initial_pose.setObjectName("navToolBtn")
+        self.btn_initial_pose.setMinimumHeight(38)
         self.btn_initial_pose.setToolTip("Kích hoạt chọn vị trí và hướng robot (2D Pose Estimate) trực tiếp trên bản đồ")
         self.btn_initial_pose.clicked.connect(self._toggle_2d_estimate)
         self.btn_2d_estimate = self.btn_initial_pose
 
-        self.btn_quick_relocalize = QPushButton("🎯 VỀ ĐIỂM GỐC")
+        self.btn_quick_relocalize = QPushButton("VỀ ĐIỂM GỐC")
         self.btn_quick_relocalize.setObjectName("navToolBtn")
+        self.btn_quick_relocalize.setMinimumHeight(38)
         self.btn_quick_relocalize.setCursor(Qt.PointingHandCursor)
         self.btn_quick_relocalize.setStyleSheet("""
             QPushButton {
