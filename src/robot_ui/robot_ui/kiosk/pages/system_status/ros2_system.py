@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import deque
 import glob
+import os
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -40,9 +41,12 @@ from robot_ui.kiosk.pages.system_status.components import (
 )
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
 from robot_ui.kiosk.pages.system_status.startup_health import (
+    LAYER_IDS,
+    OPERATION_MODES,
     default_hint_for_device,
     load_startup_health,
     map_m4_state_to_health_status,
+    map_m5_layer_state,
 )
 from robot_ui.kiosk.pages.system_status.theme import KioskTheme
 
@@ -70,6 +74,7 @@ class ROS2SystemDetailScreen(QWidget):
     back_requested = pyqtSignal()
     start_layer_requested = pyqtSignal(str)
     stop_layer_requested = pyqtSignal(str)
+    operation_mode_requested = pyqtSignal(str)
     emergency_cleanup_requested = pyqtSignal()
     log_filter_changed = pyqtSignal(str)
     swap_ports_requested = pyqtSignal()
@@ -86,6 +91,8 @@ class ROS2SystemDetailScreen(QWidget):
         self.setObjectName("ros2SystemDetailScreen")
         self.icons = icons or {}
         self.layer_rows: dict[str, dict[str, Any]] = {}
+        self._supervisor_layer_keys: set[str] = set()
+        self.operation_mode_requested.connect(self._forward_operation_mode)
         self._log_snapshot_provider: Optional[Callable[[str], list[str]]] = None
         self._logs_by_layer: dict[str, deque[str]] = {
             "all": deque(maxlen=400),
@@ -142,6 +149,10 @@ class ROS2SystemDetailScreen(QWidget):
         c_layout.setContentsMargins(0, 0, 4, 0)
         c_layout.setSpacing(12)
 
+        self.operation_mode_card = self._create_operation_mode_card()
+        c_layout.addWidget(self.operation_mode_card)
+        self._update_operation_mode({})
+
         # A. QUẢN LÝ TIẾN TRÌNH 5 LAYER ROS 2
         card_layers, l_layout = create_section_card("QUẢN LÝ 5 LAYER KIẾN TRÚC PHẦN MỀM ROBOT", KioskTheme.COLOR_ACCENT)
 
@@ -172,6 +183,7 @@ class ROS2SystemDetailScreen(QWidget):
             lbl_name = QLabel(name)
             lbl_name.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_PRIMARY}; font-size: 13px; font-weight: 700;")
             lbl_desc = QLabel(desc)
+            lbl_desc.setTextFormat(Qt.PlainText)
             lbl_desc.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_MUTED}; font-size: 11px;")
             title_box.addWidget(lbl_name)
             title_box.addWidget(lbl_desc)
@@ -194,6 +206,11 @@ class ROS2SystemDetailScreen(QWidget):
                     font-size: 12px;
                 }}
                 QPushButton:hover {{ background-color: {KioskTheme.COLOR_HEALTHY}; color: #ffffff; }}
+                QPushButton:disabled {{
+                    background-color: {KioskTheme.COLOR_SURFACE_ALT};
+                    border-color: {KioskTheme.COLOR_CARD_BORDER};
+                    color: {KioskTheme.COLOR_TEXT_MUTED};
+                }}
             """)
             btn_start.clicked.connect(lambda _, k=key: self.start_layer_requested.emit(k))
             rl.addWidget(btn_start)
@@ -211,6 +228,11 @@ class ROS2SystemDetailScreen(QWidget):
                     font-size: 12px;
                 }}
                 QPushButton:hover {{ background-color: {KioskTheme.COLOR_CRITICAL}; color: #ffffff; }}
+                QPushButton:disabled {{
+                    background-color: {KioskTheme.COLOR_SURFACE_ALT};
+                    border-color: {KioskTheme.COLOR_CARD_BORDER};
+                    color: {KioskTheme.COLOR_TEXT_MUTED};
+                }}
             """)
             btn_stop.clicked.connect(lambda _, k=key: self.stop_layer_requested.emit(k))
             rl.addWidget(btn_stop)
@@ -218,6 +240,8 @@ class ROS2SystemDetailScreen(QWidget):
             l_layout.addWidget(row_frame)
             self.layer_rows[key] = {
                 "status_lbl": lbl_st,
+                "description_lbl": lbl_desc,
+                "description": desc,
                 "start_btn": btn_start,
                 "stop_btn": btn_stop,
             }
@@ -500,6 +524,8 @@ class ROS2SystemDetailScreen(QWidget):
         """Cập nhật trạng thái hiển thị cho từng Layer và Header counter."""
         for raw_k, is_on in layers_state.items():
             k = self.LAYER_NAME_MAP.get(raw_k, raw_k)
+            if k in self._supervisor_layer_keys:
+                continue
             if k in self.layer_rows:
                 lbl = self.layer_rows[k]["status_lbl"]
                 btn_start = self.layer_rows[k].get("start_btn")
@@ -507,7 +533,9 @@ class ROS2SystemDetailScreen(QWidget):
 
                 state_str = str(is_on.value) if hasattr(is_on, "value") else str(is_on)
 
-                if state_str == "STARTING":
+                if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+                    self._render_supervisor_layer(k, {"actual_state": state_str}, False)
+                elif state_str == "STARTING":
                     lbl.set_status("STARTING", HealthStatus.UNKNOWN)
                     if btn_start:
                         btn_start.setEnabled(False)
@@ -538,13 +566,135 @@ class ROS2SystemDetailScreen(QWidget):
                     if btn_stop:
                         btn_stop.setEnabled(False)
 
+        self._update_layer_header()
+
+    def _update_layer_header(self) -> None:
         active_count = sum(
             1 for row in self.layer_rows.values()
-            if row["status_lbl"].text() == "RUNNING"
+            if row["status_lbl"].text() in ("RUNNING", "PARTIAL", "DEGRADED")
         )
         total_layers = len(self.layer_rows)
         header_st = HealthStatus.RUNNING if active_count > 0 else HealthStatus.STOPPED
         self.header.set_status(f"{active_count}/{total_layers} ACTIVE", header_st)
+
+    def _forward_operation_mode(self, mode: str) -> None:
+        # The kiosk window owns the ROS node and embeds this detail screen.
+        ros_node = getattr(self.window(), "ros_node", None)
+        request_mode = getattr(ros_node, "request_operation_mode", None)
+        if request_mode is not None:
+            request_mode(mode)
+
+    def _create_operation_mode_card(self) -> QFrame:
+        card, layout = create_section_card("CHẾ ĐỘ VẬN HÀNH", KioskTheme.COLOR_ACCENT)
+        card.setStyleSheet(card.styleSheet() + f"""
+            QPushButton {{
+                background: {KioskTheme.COLOR_SURFACE_ACTIVE};
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                border: 1px solid {KioskTheme.COLOR_BORDER_LIGHT};
+                border-radius: 6px;
+                padding: 0 12px;
+                font-weight: 700;
+            }}
+            QPushButton:checked {{ border-color: {KioskTheme.COLOR_ACCENT}; }}
+            QPushButton:disabled {{ color: {KioskTheme.COLOR_TEXT_MUTED}; }}
+        """)
+        summary = QHBoxLayout()
+        self.lbl_operation_mode = QLabel()
+        summary.addWidget(self.lbl_operation_mode, 1)
+        self.motor_lock_pill = StatusPill()
+        summary.addWidget(self.motor_lock_pill)
+        layout.addLayout(summary)
+        self.lbl_operation_readiness = QLabel()
+        self.lbl_operation_error = QLabel()
+        for label in (
+            self.lbl_operation_mode, self.lbl_operation_readiness, self.lbl_operation_error,
+        ):
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            label.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_PRIMARY};")
+        self.lbl_operation_error.setStyleSheet(f"color: {KioskTheme.COLOR_WARNING};")
+        layout.addWidget(self.lbl_operation_readiness)
+        layout.addWidget(self.lbl_operation_error)
+
+        buttons = QHBoxLayout()
+        self.operation_mode_buttons: dict[str, QPushButton] = {}
+        for mode in OPERATION_MODES:
+            button = QPushButton(mode)
+            button.setMinimumHeight(KioskTheme.TOUCH_TARGET_MIN)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setCheckable(True)
+            button.clicked.connect(
+                lambda _, selected=mode: self._on_operation_mode_clicked(selected)
+            )
+            self.operation_mode_buttons[mode] = button
+            buttons.addWidget(button, 1)
+        layout.addLayout(buttons)
+        return card
+
+    def _on_operation_mode_clicked(self, mode: str) -> None:
+        button = self.operation_mode_buttons[mode]
+        button.setChecked(mode == self._actual_operation_mode)
+        self.operation_mode_requested.emit(mode)
+
+    def _update_operation_mode(self, snapshot: dict[str, Any]) -> None:
+        def value(key: str) -> str:
+            return snapshot.get(key) or "—"
+
+        self._actual_operation_mode = snapshot.get("actual_mode")
+        transition = snapshot.get("transition_state")
+        self.lbl_operation_mode.setText(
+            f"Yêu cầu: {value('desired_mode')}  ·  Thực tế: {value('actual_mode')}"
+            f"  ·  {value('transition_state')}"
+        )
+        self.lbl_operation_readiness.setText(
+            f"Bản đồ: {value('active_map')}  ·  Định vị: {value('localization_status')}"
+            f"  ·  Điều hướng: {value('navigation_readiness')}"
+        )
+        locked = snapshot.get("motor_locked")
+        if locked is True:
+            self.motor_lock_pill.set_status("ĐỘNG CƠ ĐÃ KHÓA", HealthStatus.WARNING)
+        elif locked is False:
+            self.motor_lock_pill.set_status("ĐỘNG CƠ MỞ KHÓA", HealthStatus.RUNNING)
+        else:
+            self.motor_lock_pill.set_status("KHÓA ĐỘNG CƠ: —", HealthStatus.UNKNOWN)
+
+        error = snapshot.get("last_error")
+        self.lbl_operation_error.setText(f"Lỗi: {error}" if error else "")
+        self.lbl_operation_error.setVisible(bool(error))
+        for mode, button in self.operation_mode_buttons.items():
+            button.setChecked(mode == self._actual_operation_mode)
+            button.setEnabled(transition != "TRANSITIONING")
+        self.operation_mode_card.setVisible(bool(
+            os.environ.get("SOUTA_STARTUP_STOP_FILE")
+            or self._actual_operation_mode or snapshot.get("desired_mode")
+            or snapshot.get("layers") or locked is not None
+        ))
+
+    def _render_supervisor_layer(
+        self, key: str, info: dict[str, Any], transitioning: bool, motor_locked: bool = False,
+    ) -> None:
+        row = self.layer_rows[key]
+        state = info.get("actual_state") or "UNKNOWN"
+        status, label = map_m5_layer_state(state)
+        reason = info.get("blocked_reason", "")
+        detail = label if not reason else f"{label} · {reason}"
+        if key == "layer_hardware" and state == "PARTIAL" and (
+            motor_locked or reason.lower() == "motion_locked"
+        ):
+            detail = "Sensors ON • Motion LOCKED"
+        row["status_lbl"].set_status(state, status)
+        row["status_lbl"].setToolTip(detail)
+        row["description_lbl"].setText(detail)
+
+        can_start = state in ("STOPPED", "FAILED", "MISSING") and not reason
+        can_stop = (
+            state in ("RUNNING", "PARTIAL", "DEGRADED", "RECOVERING")
+            or (state in ("FAILED", "MISSING") and info.get("desired_state") == "RUNNING")
+        )
+        row["start_btn"].setEnabled(can_start and not transitioning)
+        row["stop_btn"].setEnabled(can_stop and not transitioning)
+        row["start_btn"].setToolTip(detail)
+        row["stop_btn"].setToolTip(detail)
 
     def set_log_provider(self, provider: Optional[Callable[[str], list[str]]]) -> None:
         """Cấu hình provider hàm lấy snapshot log từ ROS backend node."""
@@ -794,7 +944,7 @@ class ROS2SystemDetailScreen(QWidget):
             self.update_startup_health(snapshot)
 
     def update_startup_health(self, snapshot: dict[str, Any]) -> None:
-        """Render M4 module health (peripherals live on Hardware and Diagnostics)."""
+        """Render Supervisor mode and layers alongside M4 module health."""
         if not isinstance(snapshot, dict):
             snapshot = {}
         modules = snapshot.get("modules")
@@ -803,6 +953,31 @@ class ROS2SystemDetailScreen(QWidget):
         updated_at = snapshot.get("updated_at")
         active = snapshot.get("active")
         error = snapshot.get("error")
+
+        if not error:
+            supervisor = snapshot if active is not False else {}
+            self._update_operation_mode(supervisor)
+            layers = supervisor.get("layers", {})
+            transitioning = supervisor.get("transition_state") == "TRANSITIONING"
+            layer_keys = set()
+            for layer_id in LAYER_IDS:
+                if layer_id in layers:
+                    key = self.LAYER_NAME_MAP[layer_id]
+                    self._render_supervisor_layer(
+                        key, layers[layer_id], transitioning,
+                        motor_locked=supervisor.get("motor_locked") is True,
+                    )
+                    layer_keys.add(key)
+            removed = self._supervisor_layer_keys - layer_keys
+            self._supervisor_layer_keys = layer_keys
+            for key in removed:
+                row = self.layer_rows[key]
+                row["description_lbl"].setText(row["description"])
+                for widget in ("status_lbl", "start_btn", "stop_btn"):
+                    row[widget].setToolTip("")
+            if removed:
+                self.update_layer_status(dict.fromkeys(removed, "UNKNOWN"))
+            self._update_layer_header()
 
         if error:
             self.lbl_health_meta.setText(f"Nguồn: health.json (lỗi dữ liệu: {error})")

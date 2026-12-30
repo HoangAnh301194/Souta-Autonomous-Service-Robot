@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import json
 import math
 import os
 import shlex
@@ -27,6 +28,8 @@ from collections import deque
 import rclpy
 import tf2_ros
 from rclpy.action import ActionClient
+from rclpy.client import Client
+from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -34,6 +37,7 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
+from rclpy.task import Future
 from sensor_msgs.msg import BatteryState, Image, LaserScan
 from std_msgs.msg import Bool, Float32, Float64, String
 from std_srvs.srv import Trigger
@@ -52,6 +56,10 @@ try:
 except ImportError:
     TrackedPersonArray = None
 
+from robot_ui.kiosk.pages.system_status.startup_health import (
+    OPERATION_MODES,
+    normalize_supervisor_status,
+)
 from robot_ui.kiosk.signals import KioskSignals
 
 
@@ -110,10 +118,16 @@ class KioskRosNode(Node):
 
     MAP_PREVIEW_MAX_DIMENSION = 4096
     PATH_PREVIEW_MAX_POINTS = 400
+    SUPERVISOR_REQUEST_TIMEOUT = 5.0
 
     def __init__(self, signals: KioskSignals) -> None:
         super().__init__("robot_ui_kiosk")
         self.signals = signals
+        self._supervisor_lock = threading.Lock()
+        self._supervisor_clients: dict[str, Client] = {}
+        self._supervisor_pending: dict[str, tuple[Future, float, str]] = {}
+        self._supervisor_layer_states: dict[str, str] = {}
+        self._supervisor_slam_running: bool | None = None
         self._pose: dict[str, Any] = {}
         self._last_pose_emit_time: float = 0.0
         self._cached_serial_ports: tuple[str, str, str] | None = None
@@ -343,6 +357,10 @@ class KioskRosNode(Node):
 
         self.create_timer(1.0, self._check_backend_connection)
         self.create_timer(1.0, self._publish_system_telemetry)
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self.create_timer(
+                1.0, self._poll_supervisor_requests, clock=Clock(clock_type=ClockType.STEADY_TIME),
+            )
 
         self.get_logger().info("Native touchscreen UI ROS adapter started.")
 
@@ -1057,6 +1075,8 @@ class KioskRosNode(Node):
     def is_layer_running(self, layer_key: str) -> bool:
         """Kiểm tra xem tầng tiến trình có đang ở trạng thái RUNNING hay không."""
         canonical = self._canonical_layer_key(layer_key)
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            return self._supervisor_layer_states.get(canonical) == "RUNNING"
         if not (canonical.startswith("layer") and canonical[5:].isdigit()):
             canonical = self.LAYER_ALIAS_MAP.get(layer_key, "layer1")
         with self._lifecycle_lock:
@@ -1094,13 +1114,104 @@ class KioskRosNode(Node):
         self.get_logger().warning(f"Cannot {operation}: deploy/start.sh owns the ROS stack.")
         return True
 
+    def request_operation_mode(self, mode: str) -> None:
+        """Request a Supervisor mode through a non-blocking Trigger client."""
+        mode = mode.strip().upper()
+        if mode not in OPERATION_MODES:
+            self._record_layer_log("layer3", f"[SUPERVISOR] Chế độ không hợp lệ: {mode}")
+        elif not os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self._record_layer_log("layer3", "[SUPERVISOR] Supervisor chưa quản lý runtime.")
+        else:
+            self._request_supervisor(f"/supervisor/mode/{mode.lower()}", "layer3")
+
+    def _request_supervisor_layer(self, layer_id: str, action: str) -> None:
+        if layer_id in self.CANONICAL_LAYER_MAP.values():
+            self._request_supervisor(f"/supervisor/layer/{layer_id}/{action}", layer_id)
+        else:
+            self._record_layer_log("all", f"[SUPERVISOR] Layer không hợp lệ: {layer_id}")
+
+    def _request_supervisor(self, service: str, layer_key: str) -> None:
+        status_request = service == "/supervisor/status"
+        try:
+            with self._supervisor_lock:
+                if service in self._supervisor_pending:
+                    message = "Đang chờ phản hồi"
+                else:
+                    client = self._supervisor_clients.get(service)
+                    if client is None:
+                        client = self.create_client(Trigger, service)
+                        self._supervisor_clients[service] = client
+                    if client.service_is_ready():
+                        future = client.call_async(Trigger.Request())
+                        deadline = time.monotonic() + self.SUPERVISOR_REQUEST_TIMEOUT
+                        self._supervisor_pending[service] = (future, deadline, layer_key)
+                        message = "Đã gửi yêu cầu"
+                    else:
+                        message = "Dịch vụ chưa sẵn sàng"
+        except RuntimeError as exc:
+            message = f"Lỗi gửi yêu cầu: {exc}"
+        if not status_request:
+            self._record_layer_log(layer_key, f"[SUPERVISOR] {service} · {message}")
+
+    def _poll_supervisor_requests(self) -> None:
+        """Collect completed responses and expire requests on the ROS thread."""
+        with self._supervisor_lock:
+            now = time.monotonic()
+            completed = [
+                service for service, (future, deadline, _) in self._supervisor_pending.items()
+                if future.done() or now >= deadline
+            ]
+            replies = [(service, *self._supervisor_pending.pop(service)) for service in completed]
+
+        for service, future, _, layer_key in replies:
+            status_request = service == "/supervisor/status"
+            if not future.done():
+                self._supervisor_clients[service].remove_pending_request(future)
+                message = "Hết thời gian chờ phản hồi"
+            else:
+                try:
+                    response = future.result()
+                    payload = json.loads(response.message)
+                    if not isinstance(payload, dict):
+                        raise ValueError("expected a JSON object")
+                    if status_request:
+                        if response.success:
+                            self._publish_supervisor_status(payload)
+                        continue
+                    if not isinstance(payload.get("ok"), bool):
+                        raise ValueError("missing action result")
+                    accepted = response.success and payload["ok"]
+                    result = "OK" if accepted else "LỖI"
+                    message = f"{result} [{payload.get('code', '')}] {payload.get('message', '')}"
+                except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+                    message = f"Lỗi phản hồi: {exc}"
+            if not status_request:
+                self._record_layer_log(layer_key, f"[SUPERVISOR] {service} · {message}")
+                if layer_key == "layer3":
+                    # Refresh the SLAM page after its optimistic button update.
+                    self._supervisor_slam_running = None
+        self._request_supervisor("/supervisor/status", "all")
+
+    def _publish_supervisor_status(self, payload: dict[str, Any]) -> None:
+        layers = normalize_supervisor_status(payload)["layers"]
+        states = {key: info["actual_state"] for key, info in layers.items()}
+        self._supervisor_layer_states = states
+        if states:
+            self.signals.layer_status_changed.emit(states)
+        if "layer3" in states:
+            slam_running = states["layer3"] in ("RUNNING", "PARTIAL", "DEGRADED", "RECOVERING")
+            if slam_running != self._supervisor_slam_running:
+                self._supervisor_slam_running = slam_running
+                self.signals.slam_status_changed.emit(slam_running, "")
+
     def start_slam(self) -> None:
         """Khởi chạy node SLAM mapping qua launch file real_slam.launch.py.
 
         Tự động kiểm tra và khởi chạy Layer 1 (phần cứng LiDAR & Odometry) nếu chưa chạy,
         đảm bảo slam_toolbox có dữ liệu /scan và TF để xây dựng map (chuẩn hóa theo gui_v3).
         """
-        if self._startup_owns_layers("start SLAM"):
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self.request_operation_mode("slam_mapping")
             return
         if self._slam_proc and self._slam_proc.poll() is None:
             self.get_logger().info("[KIOSK SLAM] Tiến trình SLAM đang chạy rồi.")
@@ -1151,6 +1262,9 @@ class KioskRosNode(Node):
 
     def stop_slam(self) -> None:
         """Dừng tiến trình SLAM an toàn trên luồng nền, không chặn UI thread."""
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self.request_operation_mode("navigation")
+            return
         proc = self._slam_proc
         if not proc or proc.poll() is not None:
             self.get_logger().info("[KIOSK SLAM] SLAM chưa chạy hoặc đã dừng.")
@@ -1681,7 +1795,8 @@ class KioskRosNode(Node):
     def stop_subprocesses(self) -> None:
         """Dọn dẹp các tiến trình nền khi đóng ứng dụng."""
         self.cancel_pending_initial_pose()
-        self.stop_slam()
+        if not os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self.stop_slam()
         if self._localization_proc and self._localization_proc.poll() is None:
             try:
                 os.killpg(os.getpgid(self._localization_proc.pid), signal.SIGTERM)
@@ -1839,6 +1954,9 @@ class KioskRosNode(Node):
             "closest_person_dist": self._closest_person_dist,
         }
         self.signals.system_telemetry_changed.emit(snap)
+
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            return
 
         # Single Source of Truth: đọc trực tiếp từ self._layer_states dưới lock, bảo đảm không bao giờ xung đột
         with self._lifecycle_lock:
@@ -2147,9 +2265,10 @@ class KioskRosNode(Node):
 
     def start_layer(self, layer_key: str) -> None:
         """Khởi động tầng tiến trình tương ứng bảo đảm thread-safe và nguyên tử."""
-        if self._startup_owns_layers("start layer"):
-            return
         canonical = self._canonical_layer_key(layer_key)
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self._request_supervisor_layer(canonical, "start")
+            return
         if not (canonical.startswith("layer") and canonical[5:].isdigit()):
             canonical = self.LAYER_ALIAS_MAP.get(layer_key, "layer1")
         alt_key = self.LAYER_ALIAS_MAP.get(canonical, "")
@@ -2401,9 +2520,10 @@ class KioskRosNode(Node):
 
     def stop_layer(self, layer_key: str) -> None:
         """Dừng tầng tiến trình tương ứng bảo đảm thread-safe và xác nhận dừng trước khi chuyển STOPPED."""
-        if self._startup_owns_layers("stop layer"):
-            return
         canonical = self._canonical_layer_key(layer_key)
+        if os.environ.get("SOUTA_STARTUP_STOP_FILE"):
+            self._request_supervisor_layer(canonical, "stop")
+            return
         if not (canonical.startswith("layer") and canonical[5:].isdigit()):
             canonical = self.LAYER_ALIAS_MAP.get(layer_key, "layer1")
         alt_key = self.LAYER_ALIAS_MAP.get(canonical, "")

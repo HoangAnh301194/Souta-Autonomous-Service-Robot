@@ -1,4 +1,4 @@
-"""startup_health.py - Read-only loader for M4 startup health.json snapshots."""
+"""Read-only loader for startup health.json and Supervisor telemetry."""
 from __future__ import annotations
 
 import fcntl
@@ -11,10 +11,30 @@ from typing import Any, Optional
 
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
 
-VALID_M4_STATES = ("HEALTHY", "DEGRADED", "RECOVERING", "FAILED", "DISABLED", "MISSING")
+VALID_M4_STATES = ("HEALTHY", "DEGRADED", "RECOVERING", "FAILED", "DISABLED", "MISSING", "STOPPED")
 DEVICE_STATUS_FIELDS = (
     "physical_status", "comm_status", "ros_status", "driver_status", "recovery_status",
 )
+MODE_STATUS_FIELDS = (
+    "desired_mode", "actual_mode", "transition_state", "localization_status",
+    "navigation_readiness",
+)
+OPERATION_MODES = ("NAVIGATION", "SLAM_MAPPING", "MAINTENANCE")
+LAYER_IDS = ("layer1", "layer2", "layer3", "layer4", "layer5")
+_LAYER_PRESENTATION = {
+    "RUNNING": (HealthStatus.RUNNING, "Đang chạy"),
+    "PARTIAL": (HealthStatus.WARNING, "Chạy một phần"),
+    "STOPPED": (HealthStatus.STOPPED, "Đã dừng"),
+    "STARTING": (HealthStatus.WARNING, "Đang khởi động"),
+    "STOPPING": (HealthStatus.WARNING, "Đang dừng"),
+    "DEGRADED": (HealthStatus.WARNING, "Hoạt động hạn chế"),
+    "RECOVERING": (HealthStatus.WARNING, "Đang khôi phục"),
+    "FAILED": (HealthStatus.CRITICAL, "Lỗi"),
+    "DISABLED": (HealthStatus.UNKNOWN, "Vô hiệu hóa"),
+    "MISSING": (HealthStatus.WARNING, "Thiếu thiết bị"),
+    "BLOCKED_BY_SLAM": (HealthStatus.WARNING, "Bị chặn bởi SLAM"),
+    "MOTION_LOCKED": (HealthStatus.WARNING, "Đã khóa chuyển động"),
+}
 
 
 def default_runtime_dir() -> Path:
@@ -89,6 +109,43 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def map_m5_layer_state(state: str) -> tuple[HealthStatus, str]:
+    """Return the health color and Vietnamese label for a layer state."""
+    return _LAYER_PRESENTATION.get(
+        _text(state).upper(), (HealthStatus.UNKNOWN, "Chưa rõ"),
+    )
+
+
+def normalize_supervisor_status(raw: dict[str, Any]) -> dict[str, Any]:
+    """Normalize optional Supervisor fields from a file or service response."""
+    status: dict[str, Any] = {
+        field: _text(raw.get(field)).upper() for field in MODE_STATUS_FIELDS
+    }
+    status["active_map"] = _text(raw.get("active_map"))
+    status["last_error"] = _text(raw.get("last_error"))
+    motor_locked = raw.get("motor_locked")
+    status["motor_locked"] = motor_locked if isinstance(motor_locked, bool) else None
+    layers = {}
+    raw_layers = raw.get("layers")
+    if isinstance(raw_layers, dict):
+        for layer_id in LAYER_IDS:
+            info = raw_layers.get(layer_id)
+            if not isinstance(info, dict):
+                continue
+            modules = info.get("modules")
+            layers[layer_id] = {
+                "desired_state": _text(info.get("desired_state")).upper(),
+                "actual_state": _text(info.get("actual_state")).upper(),
+                "blocked_reason": _text(info.get("blocked_reason")),
+                "modules": (
+                    [name for item in modules if (name := _text(item))]
+                    if isinstance(modules, list) else []
+                ),
+            }
+    status["layers"] = layers
+    return status
+
+
 def _device_count(value: Any) -> int:
     if type(value) is int:
         return max(0, value)
@@ -143,7 +200,7 @@ def load_startup_health(
     health_path: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """Load and normalize the latest M4 health.json snapshot.
+    """Load and normalize the latest M4 or M5 health.json snapshot.
 
     Returns a dictionary containing:
         - ``path``: Path string of the loaded file, or None.
@@ -153,6 +210,7 @@ def load_startup_health(
         - ``modules``: Mapping of stage name to ``state``, ``retries``, ``reason``.
         - ``warnings``: List of non-empty warning strings.
         - ``devices``: Mapping of device ID to normalized peripheral diagnostics.
+        - Optional operation mode and layer telemetry with safe defaults.
     """
     base_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
     active = is_startup_session_active(base_dir)
@@ -160,6 +218,7 @@ def load_startup_health(
     snapshot: dict[str, Any] = {
         "path": None, "updated_at": None, "active": active, "error": None,
         "modules": {}, "warnings": [], "devices": {},
+        **normalize_supervisor_status({}),
     }
 
     try:
@@ -174,6 +233,8 @@ def load_startup_health(
     if not isinstance(raw, dict):
         snapshot["error"] = "invalid_schema"
         return snapshot
+
+    snapshot.update(normalize_supervisor_status(raw))
 
     raw_warnings = raw.get("warnings")
     if isinstance(raw_warnings, list):

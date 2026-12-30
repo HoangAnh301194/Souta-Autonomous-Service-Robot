@@ -1,4 +1,4 @@
-"""Unit tests for M4 health.json integration in Kiosk System Status."""
+"""Unit tests for startup health and Supervisor integration in the kiosk."""
 from __future__ import annotations
 
 import json
@@ -6,13 +6,15 @@ import os
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5 import sip
 from PyQt5.QtCore import QCoreApplication, QEvent, Qt, QTimer
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QDialog, QPlainTextEdit, QScrollArea
+from PyQt5.QtWidgets import QApplication, QDialog, QPlainTextEdit, QScrollArea, QWidget
 import pytest
 
 from robot_ui.kiosk.pages.system_status.diagnostics import DiagnosticsDetailScreen
@@ -26,6 +28,7 @@ from robot_ui.kiosk.pages.system_status.startup_health import (
     find_latest_health_file,
     load_startup_health,
     map_m4_state_to_health_status,
+    map_m5_layer_state,
 )
 
 
@@ -78,6 +81,203 @@ def test_load_startup_health_picks_newest_and_normalizes(tmp_path: Path) -> None
     assert snapshot["modules"]["kiosk"]["state"] == "DISABLED"
     assert snapshot["devices"] == {}
     assert snapshot["warnings"] == []
+    assert {key: snapshot[key] for key in (
+        "desired_mode", "actual_mode", "transition_state", "motor_locked", "active_map",
+        "localization_status", "navigation_readiness", "layers", "last_error",
+    )} == {
+        "desired_mode": "", "actual_mode": "", "transition_state": "",
+        "motor_locked": None, "active_map": "", "localization_status": "",
+        "navigation_readiness": "", "layers": {}, "last_error": "",
+    }
+
+
+@pytest.fixture
+def supervisor_snapshot() -> dict:
+    return {
+        "desired_mode": "SLAM_MAPPING",
+        "actual_mode": "SLAM_MAPPING",
+        "transition_state": "IDLE",
+        "motor_locked": True,
+        "active_map": "/maps/lab.yaml",
+        "localization_status": "MAP_LOADED",
+        "navigation_readiness": "BLOCKED_BY_SLAM",
+        "layers": {
+            key: {
+                "desired_state": desired,
+                "actual_state": state,
+                "blocked_reason": reason,
+                "modules": modules,
+            }
+            for key, desired, state, reason, modules in (
+                ("layer1", "RUNNING", "PARTIAL", "motion_locked", ["lidar", "imu"]),
+                ("layer2", "STOPPED", "BLOCKED_BY_SLAM", "blocked_by_slam", ["nav2"]),
+                ("layer3", "RUNNING", "RUNNING", "", ["slam"]),
+                ("layer4", "RUNNING", "RUNNING", "", ["camera", "yolo"]),
+                ("layer5", "STOPPED", "STOPPED", "", ["backend"]),
+            )
+        },
+        "last_error": "Previous transition failed",
+    }
+
+
+def test_load_full_supervisor_snapshot(tmp_path: Path, supervisor_snapshot: dict) -> None:
+    path = tmp_path / "health.json"
+    path.write_text(json.dumps({
+        "updated_at": 1798608195.0,
+        "modules": {"lidar": {"state": "HEALTHY", "retries": 0, "reason": ""}},
+        "devices": {},
+        "warnings": [],
+        **supervisor_snapshot,
+    }))
+    snapshot = load_startup_health(health_path=path, runtime_dir=tmp_path)
+    assert snapshot["error"] is None
+    assert {key: snapshot[key] for key in supervisor_snapshot} == supervisor_snapshot
+    assert snapshot["modules"]["lidar"]["state"] == "HEALTHY"
+    assert map_m5_layer_state("PARTIAL") == (HealthStatus.WARNING, "Chạy một phần")
+    assert map_m5_layer_state("RUNNING") == (HealthStatus.RUNNING, "Đang chạy")
+    assert map_m5_layer_state("BLOCKED_BY_SLAM")[0] == HealthStatus.WARNING
+
+
+def test_supervisor_layers_sync_on_open(qapp, monkeypatch, supervisor_snapshot: dict) -> None:
+    monkeypatch.setattr(ros2_system, "load_startup_health", lambda: supervisor_snapshot)
+    screen = ROS2SystemDetailScreen()
+    screen.resize(1024, 600)
+    screen.show()
+    try:
+        hardware = screen.layer_rows["layer_hardware"]
+        navigation = screen.layer_rows["layer_navigation"]
+        perception = screen.layer_rows["layer_perception"]
+        _wait_until(lambda: perception["status_lbl"].text() == "RUNNING")
+
+        assert hardware["status_lbl"].text() == "PARTIAL"
+        assert hardware["description_lbl"].text() == "Sensors ON • Motion LOCKED"
+        assert not hardware["start_btn"].isEnabled()
+        assert hardware["stop_btn"].isEnabled()
+        assert navigation["status_lbl"].text() == "BLOCKED_BY_SLAM"
+        assert not navigation["start_btn"].isEnabled()
+        assert not navigation["stop_btn"].isEnabled()
+        assert not perception["start_btn"].isEnabled()
+        assert perception["stop_btn"].isEnabled()
+        assert "SLAM_MAPPING" in screen.lbl_operation_mode.text()
+        assert "/maps/lab.yaml" in screen.lbl_operation_readiness.text()
+        assert "BLOCKED_BY_SLAM" in screen.lbl_operation_readiness.text()
+        assert "ĐÃ KHÓA" in screen.motor_lock_pill.text()
+        assert supervisor_snapshot["last_error"] in screen.lbl_operation_error.text()
+
+        screen.update_layer_status({"layer4": "STOPPED", "layer_navigation": "RUNNING"})
+        assert perception["status_lbl"].text() == "RUNNING"
+        assert navigation["status_lbl"].text() == "BLOCKED_BY_SLAM"
+        assert screen.size().width() == 1024
+        assert screen.size().height() == 600
+    finally:
+        screen.close()
+
+
+def test_operation_mode_buttons_emit_and_route(qapp, supervisor_snapshot: dict) -> None:
+    window = QWidget()
+    window.ros_node = Mock()
+    screen = ROS2SystemDetailScreen(parent=window)
+    screen.update_startup_health(supervisor_snapshot)
+    emitted = []
+    screen.operation_mode_requested.connect(emitted.append)
+
+    for mode, button in screen.operation_mode_buttons.items():
+        button.click()
+        assert emitted[-1] == mode
+        window.ros_node.request_operation_mode.assert_called_with(mode)
+        assert button.isChecked() == (mode == supervisor_snapshot["actual_mode"])
+    assert emitted == ["NAVIGATION", "SLAM_MAPPING", "MAINTENANCE"]
+
+    screen.update_startup_health({**supervisor_snapshot, "transition_state": "TRANSITIONING"})
+    assert all(not button.isEnabled() for button in screen.operation_mode_buttons.values())
+
+
+@pytest.fixture
+def supervisor_node(monkeypatch):
+    pytest.importorskip("action_msgs")
+    from rclpy.task import Future
+
+    from robot_ui.kiosk import ros_node
+
+    monkeypatch.setenv("SOUTA_STARTUP_STOP_FILE", "/tmp/souta-supervisor.stop")
+    launch = Mock()
+    monkeypatch.setattr(ros_node, "subprocess", SimpleNamespace(Popen=launch))
+    node = ros_node.KioskRosNode.__new__(ros_node.KioskRosNode)
+    node._supervisor_lock = threading.Lock()
+    node._supervisor_clients = {}
+    node._supervisor_pending = {}
+    node._supervisor_slam_running = None
+    node._record_layer_log = Mock()
+    node.create_client = Mock()
+    node.signals = Mock()
+
+    def create_client(_service_type, _name):
+        client = Mock()
+        client.service_is_ready.return_value = True
+        client.call_async.side_effect = lambda _: Future()
+        return client
+
+    node.create_client.side_effect = create_client
+    yield node
+    launch.assert_not_called()
+
+
+def test_supervisor_routes_layer_and_slam_requests(supervisor_node) -> None:
+    node = supervisor_node
+    for index, layer in enumerate((
+        "layer_hardware", "layer_navigation", "layer_slam", "layer_perception",
+        "layer_voice_interaction",
+    ), start=1):
+        node.start_layer(layer)
+        node.stop_layer(layer)
+        for action in ("start", "stop"):
+            service = f"/supervisor/layer/layer{index}/{action}"
+            node._supervisor_clients[service].call_async.assert_called_once()
+    node.start_slam()
+    node.stop_slam()
+    node.request_operation_mode("MAINTENANCE")
+    for mode in ("slam_mapping", "navigation", "maintenance"):
+        node._supervisor_clients[f"/supervisor/mode/{mode}"].call_async.assert_called_once()
+    node.start_layer("layer99")
+    assert "/supervisor/layer/layer99/start" not in node._supervisor_clients
+    node.signals.layer_status_changed.emit.assert_not_called()
+    assert all(not future.done() for future, _, _ in node._supervisor_pending.values())
+    maintenance = "/supervisor/mode/maintenance"
+    unavailable = node._supervisor_clients[maintenance]
+    unavailable.service_is_ready.return_value = False
+    unavailable.call_async.reset_mock()
+    node._supervisor_pending.pop(maintenance)
+    node.request_operation_mode("MAINTENANCE")
+    unavailable.call_async.assert_not_called()
+    assert "Dịch vụ chưa sẵn sàng" in node._record_layer_log.call_args.args[1]
+
+
+def test_supervisor_reply_timeout_and_status(supervisor_node, supervisor_snapshot: dict) -> None:
+    node = supervisor_node
+    node.start_slam()
+    mode_service = "/supervisor/mode/slam_mapping"
+    future, _, _ = node._supervisor_pending[mode_service]
+    future.set_result(SimpleNamespace(success=False, message=json.dumps({
+        "ok": False, "code": "BUSY", "message": "transition in progress",
+        "desired_mode": "NAVIGATION", "actual_mode": "NAVIGATION",
+        "transition_state": "TRANSITIONING",
+    })))
+    node._poll_supervisor_requests()
+    assert "LỖI [BUSY] transition in progress" in node._record_layer_log.call_args.args[1]
+
+    node.start_slam()
+    future, _, layer_key = node._supervisor_pending[mode_service]
+    node._supervisor_pending[mode_service] = (future, time.monotonic() - 1, layer_key)
+    status_future, _, _ = node._supervisor_pending["/supervisor/status"]
+    status_future.set_result(SimpleNamespace(success=True, message=json.dumps(supervisor_snapshot)))
+    node._poll_supervisor_requests()
+    node._supervisor_clients[mode_service].remove_pending_request.assert_called_once_with(future)
+    assert "Hết thời gian chờ" in node._record_layer_log.call_args.args[1]
+    node.signals.layer_status_changed.emit.assert_called_once_with({
+        key: layer["actual_state"] for key, layer in supervisor_snapshot["layers"].items()
+    })
+    assert node.is_layer_running("layer_slam")
+    assert not node.is_layer_running("layer_navigation")
 
 
 def test_load_startup_health_handles_missing_and_corrupt(tmp_path: Path) -> None:
