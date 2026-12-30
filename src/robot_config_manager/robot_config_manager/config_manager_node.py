@@ -13,8 +13,15 @@ class ConfigManagerNode(Node):
     def __init__(self):
         super().__init__('config_manager_node')
         
-        # Determine workspace config path
-        self.config_dir = os.path.join(os.path.expanduser('~'), 'ros2_ws', 'config')
+        # Determine workspace config path (prefer explicit env / active workspace)
+        env_cfg = os.environ.get('SOUTA_CONFIG_DIR', '').strip()
+        ws_env = os.environ.get('WS', '').strip()
+        if env_cfg:
+            self.config_dir = env_cfg
+        elif ws_env and os.path.isdir(os.path.join(ws_env, 'config')):
+            self.config_dir = os.path.join(ws_env, 'config')
+        else:
+            self.config_dir = os.path.join(os.path.expanduser('~'), 'ros2_ws', 'config')
         if not os.path.exists(self.config_dir):
             os.makedirs(self.config_dir)
             

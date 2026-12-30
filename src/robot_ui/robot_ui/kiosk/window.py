@@ -1031,12 +1031,14 @@ class KioskWindow(QMainWindow):
         self._update_patrol_buttons_ui(is_patrolling)
 
     def _on_toggle_patrol(self) -> None:
-        """Chuyển đổi trạng thái tuần tra (Start / Pause). Nếu đang kẹt Emergency thì tự giải phóng trước."""
+        """Chuyển đổi trạng thái tuần tra (Start / Pause). Không tự động xóa chốt E-stop."""
         if not self._is_patrolling:
-            LOG.info("[UI Patrol] Bắt đầu / Tiếp tục tuần tra từ nút điều khiển nhanh.")
             if getattr(self, "_is_emergency", False):
-                self.ros_node.reset_emergency_stop()
-                self._is_emergency = False
+                LOG.warning("[UI Patrol] Từ chối bắt đầu tuần tra khi đang chốt E-stop.")
+                if hasattr(self, "admin_page"):
+                    self.admin_page.status_banner.setText("CẢNH BÁO: Đang chốt E-stop — hãy mở khóa trước khi tuần tra")
+                return
+            LOG.info("[UI Patrol] Bắt đầu / Tiếp tục tuần tra từ nút điều khiển nhanh.")
             self.ros_node.start_patrol()
             self._set_patrol_state(True)
         else:
@@ -1069,8 +1071,13 @@ class KioskWindow(QMainWindow):
         self.show_page("slam")
 
     def _on_apply_map_from_slam_page(self, map_path: str, backend: str) -> None:
-        LOG.info("[UI SLAM] Áp dụng bản đồ: %s (%s), quay về Admin", map_path, backend)
-        self.ros_node.apply_localization_map(map_path, backend)
+        LOG.info("[UI SLAM] Yêu cầu áp dụng bản đồ: %s (%s)", map_path, backend)
+        applied = self.ros_node.apply_localization_map(map_path, backend)
+        if applied is False:
+            self.admin_page.status_banner.setText(
+                "Supervisor đang quản lý — chưa đổi bản đồ vận hành"
+            )
+            return
         map_name = Path(map_path).name
         self.admin_page.status_banner.setText(f"Đã chọn bản đồ: {map_name} ({backend.upper()})")
         if hasattr(self, "navigation_page") and hasattr(self.navigation_page, "load_map_yaml"):

@@ -1338,10 +1338,10 @@ class KioskRosNode(Node):
 
         threading.Thread(target=_save_worker, daemon=True).start()
 
-    def apply_localization_map(self, map_yaml_path: str, backend: str = "amcl") -> None:
+    def apply_localization_map(self, map_yaml_path: str, backend: str = "amcl") -> bool:
         """Lưu cấu hình và khởi chạy chế độ định vị với bản đồ được chọn qua layer2 duy nhất."""
         if self._startup_owns_layers("switch localization map or backend"):
-            return
+            return False
         self._selected_map_yaml = map_yaml_path
         self._selected_backend = backend
         if hasattr(self, "cancel_pending_initial_pose"):
@@ -1442,6 +1442,7 @@ class KioskRosNode(Node):
                 threading.Thread(target=_auto_pose_worker, daemon=True).start()
 
         threading.Thread(target=_loc_worker, daemon=True).start()
+        return True
 
     # -------------------------------------------------------------------------
     # AMCL Initial Pose & Localization Management
@@ -2007,8 +2008,11 @@ class KioskRosNode(Node):
 
             threading.Thread(target=_sound_worker, daemon=True).start()
         elif test_name == "jog_motor":
-            if self._startup_owns_layers("jog motor"):
-                self.signals.actuator_test_result.emit(test_name, False, "Base controller đang khóa trong phiên M3.")
+            if self._startup_owns_layers("jog motor") or os.environ.get("SOUTA_ALLOW_MOTOR_JOG") != "1":
+                self.signals.actuator_test_result.emit(
+                    test_name, False,
+                    "Base controller đang khóa (cần SOUTA_ALLOW_MOTOR_JOG=1 ngoài phiên Supervisor).",
+                )
                 return
 
             def _jog_worker():
@@ -2168,8 +2172,8 @@ class KioskRosNode(Node):
             )
             return (
                 prefix
-                + f"ros2 launch mo_hinh real_odom.launch.py odom_source:=hoverboard use_sim_time:={sim_time_str} "
-                + f"hoverboard_port:={shlex.quote(hb_port)} esp_port:={shlex.quote(hb_port)} lidar_port:={shlex.quote(lidar_port)}"
+                + f"ros2 launch layer1_bringup layer1.launch.py sensor_only:=true use_sim_time:={sim_time_str} "
+                + f"esp_port:={shlex.quote(hb_port)} lidar_port:={shlex.quote(lidar_port)}"
             )
         elif launch_key == "layer2":
             backend = getattr(self, "_selected_backend", "amcl") or "amcl"

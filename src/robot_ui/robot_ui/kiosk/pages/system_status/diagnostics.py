@@ -278,7 +278,15 @@ class DiagnosticsDetailScreen(QWidget):
             elif k == "tf":
                 is_ok = self._last_sensors.tf_map_odom_ok and self._last_sensors.tf_odom_base_ok
             elif k == "nav2":
-                is_ok = self._last_sensors.tf_map_odom_ok and (self._last_sensors.odom_hz >= 5.0)
+                from robot_ui.kiosk.pages.system_status.startup_health import load_startup_health
+                snap = load_startup_health()
+                motor_locked = snap.get("motor_locked")
+                if motor_locked is True:
+                    is_ok = False
+                elif snap.get("navigation_readiness") and snap.get("navigation_readiness") != "READY":
+                    is_ok = False
+                else:
+                    is_ok = self._last_sensors.tf_map_odom_ok and (self._last_sensors.odom_hz >= 5.0)
             elif k == "audio":
                 is_ok = bool(self._last_host.stt_ok) or os.path.exists("/dev/snd")
             elif k == "cams":
