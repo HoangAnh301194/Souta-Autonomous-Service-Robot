@@ -377,6 +377,7 @@ class DetectionDebugPage(QWidget):
         lbl_hint.setStyleSheet("color: #5a6e85; font-size: 11px; font-style: italic;")
         face_layout.addWidget(lbl_hint)
 
+        card_face.hide()  # Hidden from active operator layout until Face Recognition backend exists.
         split_row.addWidget(card_face, stretch=1)
         root.addLayout(split_row, stretch=1)
 

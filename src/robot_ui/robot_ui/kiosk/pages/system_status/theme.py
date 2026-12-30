@@ -95,6 +95,28 @@ QPushButton:disabled {{
     color: {KioskTheme.COLOR_TEXT_MUTED};
     border-color: {KioskTheme.COLOR_CARD_BORDER};
 }}
+QScrollArea, QScrollArea > QWidget > QWidget {{
+    background-color: {KioskTheme.COLOR_BG};
+    border: none;
+}}
+
+QScrollBar:vertical {{
+    background: {KioskTheme.COLOR_BG};
+    width: 10px;
+    margin: 0;
+    border-radius: 5px;
+}}
+
+QScrollBar::handle:vertical {{
+    background: {KioskTheme.COLOR_CARD_BORDER};
+    min-height: 28px;
+    border-radius: 5px;
+}}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+
 QDialog {{
     background-color: {KioskTheme.COLOR_SURFACE};
     color: {KioskTheme.COLOR_TEXT_PRIMARY};

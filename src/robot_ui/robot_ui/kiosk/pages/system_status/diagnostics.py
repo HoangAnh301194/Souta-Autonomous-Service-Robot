@@ -41,7 +41,7 @@ from robot_ui.kiosk.pages.system_status.contracts import (
     SystemTelemetrySnapshot,
 )
 from robot_ui.kiosk.pages.system_status.peripheral_panel import PeripheralDiagnosticsPanel
-from robot_ui.kiosk.pages.system_status.theme import KioskTheme
+from robot_ui.kiosk.pages.system_status.theme import KIOSK_BASE_QSS, KioskTheme
 
 
 class DiagnosticsDetailScreen(QWidget):
@@ -57,6 +57,10 @@ class DiagnosticsDetailScreen(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("diagnosticsDetailScreen")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(KIOSK_BASE_QSS + f"""
+            QWidget#diagnosticsDetailScreen {{ background: {KioskTheme.COLOR_BG}; }}
+        """)
         self.icons = icons or {}
 
         # Cached telemetry for live checks
@@ -78,8 +82,8 @@ class DiagnosticsDetailScreen(QWidget):
 
         # 1. Header with Back button
         self.header = PageHeader(
-            title="TỰ CHẨN ĐOÁN & TEST PHẦN CỨNG",
-            subtitle="Pre-Flight Check 7 Bước & Kiểm Tra Cơ Cấu Chấp Hành Trực Tiếp",
+            title="CHẨN ĐOÁN VÀ KIỂM TRA PHẦN CỨNG",
+            subtitle="Kiểm tra 7 hạng mục trước ca và thử cơ cấu chấp hành",
             back_callback=self.back_requested.emit,
             back_icon_path=self.icons.get("back"),
             status_text="SẴN SÀNG",
@@ -90,18 +94,24 @@ class DiagnosticsDetailScreen(QWidget):
         # 2. Scroll Area
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setStyleSheet(f"QScrollArea {{ background: {KioskTheme.COLOR_BG}; border: none; }}")
+        viewport = scroll.viewport()
+        viewport.setAttribute(Qt.WA_StyledBackground, True)
+        viewport.setStyleSheet(f"QWidget#qt_scrollarea_viewport {{ background: {KioskTheme.COLOR_BG}; }}")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         QScroller.grabGesture(scroll.viewport(), QScroller.LeftMouseButtonGesture)
 
         container = QWidget()
+        container.setObjectName("statusScrollContent")
+        container.setAttribute(Qt.WA_StyledBackground, True)
+        container.setStyleSheet(f"QWidget#statusScrollContent {{ background: {KioskTheme.COLOR_BG}; }}")
         c_layout = QVBoxLayout(container)
         c_layout.setContentsMargins(0, 0, 4, 0)
         c_layout.setSpacing(12)
 
         # A0. CHẨN ĐOÁN NGOẠI VI & QUÉT LẠI (M4.1B / M4.2B)
         self.peripheral_panel = PeripheralDiagnosticsPanel(
-            title="CHẨN ĐOÁN NGOẠI VI & CHI TIẾT LỖI (M4.1B / M4.2B)",
+            title="CHẨN ĐOÁN THIẾT BỊ NGOẠI VI",
             accent=KioskTheme.COLOR_WARNING,
             show_warnings=True,
             show_rescan=True,
@@ -111,25 +121,12 @@ class DiagnosticsDetailScreen(QWidget):
         c_layout.addWidget(self.peripheral_panel)
 
         # A. BẢNG TỰ CHẨN ĐOÁN 1-CHẠM PRE-FLIGHT
-        card_pre, pre_layout = create_section_card("BẢNG TỰ CHẨN ĐOÁN 1-CHẠM (PRE-FLIGHT DIAGNOSTIC)", KioskTheme.COLOR_ACCENT)
+        card_pre, pre_layout = create_section_card("KIỂM TRA TRƯỚC CA", KioskTheme.COLOR_ACCENT)
 
         pre_top = QHBoxLayout()
-        self.btn_run_preflight = QPushButton("BẮT ĐẦU KIỂM TRA TRƯỚC KHI RA CA")
+        self.btn_run_preflight = QPushButton("Bắt đầu kiểm tra trước ca")
         self.btn_run_preflight.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
         self.btn_run_preflight.setCursor(Qt.PointingHandCursor)
-        self.btn_run_preflight.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {KioskTheme.COLOR_ACCENT};
-                color: #0b111a;
-                font-weight: 800;
-                font-size: 13px;
-                border: none;
-                border-radius: 6px;
-                padding: 0 16px;
-            }}
-            QPushButton:hover {{ background-color: #ffd480; }}
-            QPushButton:disabled {{ background-color: {KioskTheme.COLOR_CARD_BORDER}; color: {KioskTheme.COLOR_TEXT_MUTED}; }}
-        """)
         self.btn_run_preflight.clicked.connect(self._start_preflight_check)
         pre_top.addWidget(self.btn_run_preflight)
         pre_layout.addLayout(pre_top)
@@ -141,13 +138,13 @@ class DiagnosticsDetailScreen(QWidget):
         # 7 Checklist Items
         self.preflight_items: dict[str, tuple[QLabel, QLabel]] = {}
         checklist_defs = [
-            ("bat", "1. Mức Pin 36V an toàn", "Pin > 25% (Điện áp > 34.5V)"),
-            ("water", "2. Dung tích Nước phục vụ", "Nước > 0.5L và có ấm đặt trên đế"),
-            ("lidar", "3. Cảm biến LiDAR 360°", "Tần số quét > 8.0 Hz, không bị che"),
-            ("tf", "4. Cây Tọa độ TF Tree", "Đầy đủ liên kết map -> odom -> base_footprint"),
-            ("nav2", "5. Máy chủ Điều hướng Nav2", "Action Server NavigateToPose sẵn sàng"),
-            ("audio", "6. Thiết bị Âm thanh & Micro", "Hệ thống Voice & Loa ngoài phản hồi tốt"),
-            ("cams", "7. Tín hiệu Cụm 3 Camera", "3 Camera Astra trước/sau/AI kết nối thông suốt"),
+            ("bat", "1. Mức pin 36 V", "Pin từ 25% trở lên"),
+            ("water", "2. Nước phục vụ", "Từ 0,5 L và có ấm trên đế"),
+            ("lidar", "3. Cảm biến LiDAR 360°", "Tần số quét từ 8 Hz trở lên"),
+            ("tf", "4. Cây tọa độ TF", "Đầy đủ liên kết map -> odom -> base_footprint"),
+            ("nav2", "5. Điều hướng Nav2", "Kiểm tra định vị và odometry"),
+            ("audio", "6. Âm thanh và giọng nói", "Có thiết bị âm thanh hoặc dịch vụ STT"),
+            ("cams", "7. Tín hiệu camera", "Cả ba camera truyền trên 2 Hz"),
         ]
 
         for key, title, desc in checklist_defs:
@@ -158,8 +155,8 @@ class DiagnosticsDetailScreen(QWidget):
 
             lbl_t = QLabel(f"<b>{title}</b>: <span style='color: {KioskTheme.COLOR_TEXT_MUTED};'>{desc}</span>")
             lbl_t.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_PRIMARY}; font-size: 12px;")
-            rl.addWidget(lbl_t)
-            rl.addStretch()
+            lbl_t.setWordWrap(True)
+            rl.addWidget(lbl_t, 1)
 
             lbl_st = QLabel("[CHƯA KIỂM TRA]")
             lbl_st.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_MUTED}; font-size: 11px; font-weight: bold;")
@@ -170,15 +167,14 @@ class DiagnosticsDetailScreen(QWidget):
         c_layout.addWidget(card_pre)
 
         # B. KIỂM TRA NHANH CƠ CẤU CHẤP HÀNH (ACTUATOR QUICK-TEST)
-        card_tests, test_layout = create_section_card("CHẾ ĐỘ TEST PHẦN CỨNG NHANH (ACTUATOR QUICK-TEST)", "#38BDF8")
+        card_tests, test_layout = create_section_card("KIỂM TRA NHANH CƠ CẤU CHẤP HÀNH", "#38BDF8")
         test_grid = QGridLayout()
         test_grid.setSpacing(10)
 
         # 1. Speaker
-        btn_speaker = QPushButton("Test Loa / Âm Thanh")
+        btn_speaker = QPushButton("Kiểm tra loa")
         btn_speaker.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
         btn_speaker.setCursor(Qt.PointingHandCursor)
-        btn_speaker.setStyleSheet("background-color: #4f46e5; color: white; font-weight: bold; border-radius: 6px; font-size: 12px;")
         spk_pm = load_pixmap(self.icons.get("speaker"), size=20)
         if spk_pm:
             btn_speaker.setIcon(QIcon(spk_pm))
@@ -187,10 +183,9 @@ class DiagnosticsDetailScreen(QWidget):
         test_grid.addWidget(btn_speaker, 0, 0)
 
         # 2. Motor Jog (Has Confirmation Dialog)
-        btn_jog = QPushButton("Test Nhích Xe (Jog 5cm)")
+        btn_jog = QPushButton("Thử nhích robot 5 cm")
         btn_jog.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
         btn_jog.setCursor(Qt.PointingHandCursor)
-        btn_jog.setStyleSheet("background-color: #059669; color: white; font-weight: bold; border-radius: 6px; font-size: 12px;")
         btn_jog.clicked.connect(self._on_jog_motor_clicked)
         test_grid.addWidget(btn_jog, 0, 1)
 
@@ -210,7 +205,7 @@ class DiagnosticsDetailScreen(QWidget):
                 border-radius: 4px;
             }}
         """)
-        self.txt_console.setText("[CONSOLE] Hệ thống sẵn sàng thực hiện tự kiểm tra.")
+        self.txt_console.setText("Nhật ký kiểm tra sẽ xuất hiện tại đây.")
         test_layout.addWidget(self.txt_console)
 
         c_layout.addWidget(card_tests)
@@ -243,7 +238,7 @@ class DiagnosticsDetailScreen(QWidget):
 
     def _on_jog_motor_clicked(self) -> None:
         dialog = DangerousActionDialog(
-            title="TEST NHÍCH XE TỰ HÀNH (JOG 5CM)",
+            title="THỬ NHÍCH ROBOT 5 CM",
             message="Robot sẽ phát xung điều khiển cmd_vel tiến về phía trước 5cm với tốc độ 0.05m/s. Hãy chắc chắn không có người hoặc vật cản sát bánh xe mecanum.",
             action_button_text="TÔI XÁC NHẬN NHÍCH XE",
             parent=self,
@@ -253,7 +248,7 @@ class DiagnosticsDetailScreen(QWidget):
 
     def _start_preflight_check(self) -> None:
         self.btn_run_preflight.setEnabled(False)
-        self.btn_run_preflight.setText("ĐANG CHẨN ĐOÁN...")
+        self.btn_run_preflight.setText("Đang kiểm tra…")
         self._preflight_step = 0
         for _, lbl_st in self.preflight_items.values():
             lbl_st.setText("[ĐANG KIỂM TRA]")
@@ -307,7 +302,7 @@ class DiagnosticsDetailScreen(QWidget):
         else:
             self._preflight_timer.stop()
             self.btn_run_preflight.setEnabled(True)
-            self.btn_run_preflight.setText("BẮT ĐẦU KIỂM TRA TRƯỚC KHI RA CA")
+            self.btn_run_preflight.setText("Bắt đầu kiểm tra trước ca")
 
             fails = [k for k, (_, lbl) in self.preflight_items.items() if "CHƯA ĐẠT" in lbl.text()]
             if not fails:

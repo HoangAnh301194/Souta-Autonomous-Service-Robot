@@ -3,7 +3,7 @@
 Organizes:
 1. Summary: Available sensors & pipeline health.
 2. Camera Section: Front, Rear, and AI Astra cameras (Hz & closest obstacle).
-3. Core Sensors: LiDAR 360°, Wheel Odometry, and TF Tree (map -> odom -> base_footprint).
+3. Core Sensors: LiDAR 360°, RF2O, and TF Tree (map -> odom -> base_footprint).
 4. AI Perception: YOLO Person Tracking, Hand-Wave Detection, and Person Distance.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ from robot_ui.kiosk.pages.system_status.contracts import (
     HealthStatus,
     SystemTelemetrySnapshot,
 )
-from robot_ui.kiosk.pages.system_status.theme import KioskTheme
+from robot_ui.kiosk.pages.system_status.theme import KIOSK_BASE_QSS, KioskTheme
 
 
 class SensorsAIDetailScreen(QWidget):
@@ -49,6 +49,10 @@ class SensorsAIDetailScreen(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("sensorsAIDetailScreen")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(KIOSK_BASE_QSS + f"""
+            QWidget#sensorsAIDetailScreen {{ background: {KioskTheme.COLOR_BG}; }}
+        """)
         self.icons = icons or {}
         self._init_ui()
 
@@ -59,8 +63,8 @@ class SensorsAIDetailScreen(QWidget):
 
         # 1. Header with Back button (Touch Target >= 44px)
         self.header = PageHeader(
-            title="CẢM BIẾN & AI PERCEPTION",
-            subtitle="Theo dõi Tần số Cảm biến, TF Tree & Khối Thị giác Máy tính",
+            title="CẢM BIẾN VÀ NHẬN DIỆN AI",
+            subtitle="Camera, LiDAR, odometry và cây tọa độ TF",
             back_callback=self.back_requested.emit,
             back_icon_path=self.icons.get("back"),
             status_text="ĐANG KIỂM TRA...",
@@ -71,11 +75,17 @@ class SensorsAIDetailScreen(QWidget):
         # 2. Scroll Area for Detail Sections
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setStyleSheet(f"QScrollArea {{ background: {KioskTheme.COLOR_BG}; border: none; }}")
+        viewport = scroll.viewport()
+        viewport.setAttribute(Qt.WA_StyledBackground, True)
+        viewport.setStyleSheet(f"QWidget#qt_scrollarea_viewport {{ background: {KioskTheme.COLOR_BG}; }}")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         QScroller.grabGesture(scroll.viewport(), QScroller.LeftMouseButtonGesture)
 
         container = QWidget()
+        container.setObjectName("statusScrollContent")
+        container.setAttribute(Qt.WA_StyledBackground, True)
+        container.setStyleSheet(f"QWidget#statusScrollContent {{ background: {KioskTheme.COLOR_BG}; }}")
         c_layout = QVBoxLayout(container)
         c_layout.setContentsMargins(0, 0, 4, 0)
         c_layout.setSpacing(12)
@@ -94,81 +104,23 @@ class SensorsAIDetailScreen(QWidget):
         cams_grid.addWidget(self.card_cam_ai, 0, 2)
         cams_layout.addLayout(cams_grid)
 
-        # RQT Image View Launcher buttons for each camera (Touch Target >= 44px)
         rqt_row = QHBoxLayout()
         rqt_row.setSpacing(10)
-
-        self.btn_rqt_cam_f = QPushButton("Xem RQT Cam Trước")
-        self.btn_rqt_cam_f.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
-        self.btn_rqt_cam_f.setCursor(Qt.PointingHandCursor)
-        self.btn_rqt_cam_f.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {KioskTheme.COLOR_SURFACE_ALT};
-                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
-                border-radius: 6px;
-                color: {KioskTheme.COLOR_ACCENT};
-                font-size: 11px;
-                font-weight: bold;
-                padding: 0 8px;
-            }}
-            QPushButton:hover {{ background-color: {KioskTheme.COLOR_SURFACE_ACTIVE}; border-color: {KioskTheme.COLOR_ACCENT}; }}
-        """)
-        self.btn_rqt_cam_f.clicked.connect(lambda: self._launch_rqt_image_view("/front_camera/depth/image_raw"))
-        rqt_row.addWidget(self.btn_rqt_cam_f)
-
-        self.btn_rqt_cam_r = QPushButton("Xem RQT Cam Sau")
-        self.btn_rqt_cam_r.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
-        self.btn_rqt_cam_r.setCursor(Qt.PointingHandCursor)
-        self.btn_rqt_cam_r.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {KioskTheme.COLOR_SURFACE_ALT};
-                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
-                border-radius: 6px;
-                color: {KioskTheme.COLOR_ACCENT};
-                font-size: 11px;
-                font-weight: bold;
-                padding: 0 8px;
-            }}
-            QPushButton:hover {{ background-color: {KioskTheme.COLOR_SURFACE_ACTIVE}; border-color: {KioskTheme.COLOR_ACCENT}; }}
-        """)
-        self.btn_rqt_cam_r.clicked.connect(lambda: self._launch_rqt_image_view("/rear_camera/depth/image_raw"))
-        rqt_row.addWidget(self.btn_rqt_cam_r)
-
-        self.btn_rqt_cam_ai = QPushButton("Xem RQT Cam AI RGB")
-        self.btn_rqt_cam_ai.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
-        self.btn_rqt_cam_ai.setCursor(Qt.PointingHandCursor)
-        self.btn_rqt_cam_ai.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {KioskTheme.COLOR_SURFACE_ALT};
-                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
-                border-radius: 6px;
-                color: #a855f7;
-                font-weight: bold;
-                font-size: 11px;
-                padding: 0 8px;
-            }}
-            QPushButton:hover {{ background-color: {KioskTheme.COLOR_SURFACE_ACTIVE}; border-color: #a855f7; }}
-        """)
-        self.btn_rqt_cam_ai.clicked.connect(lambda: self._launch_rqt_image_view("/ai_camera/color/image_raw"))
-        rqt_row.addWidget(self.btn_rqt_cam_ai)
-
-        self.btn_rqt_pose = QPushButton("Xem RQT Pose (Skeleton)")
-        self.btn_rqt_pose.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
-        self.btn_rqt_pose.setCursor(Qt.PointingHandCursor)
-        self.btn_rqt_pose.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {KioskTheme.COLOR_SURFACE_ALT};
-                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
-                border-radius: 6px;
-                color: #38bdf8;
-                font-weight: bold;
-                font-size: 11px;
-                padding: 0 8px;
-            }}
-            QPushButton:hover {{ background-color: {KioskTheme.COLOR_SURFACE_ACTIVE}; border-color: #38bdf8; }}
-        """)
-        self.btn_rqt_pose.clicked.connect(lambda: self._launch_rqt_image_view("/pose/image_debug"))
-        rqt_row.addWidget(self.btn_rqt_pose)
+        self.btn_rqt_cam_f = QPushButton("Xem camera trước")
+        self.btn_rqt_cam_r = QPushButton("Xem camera sau")
+        self.btn_rqt_cam_ai = QPushButton("Xem camera AI")
+        self.btn_rqt_pose = QPushButton("Xem nhận diện tư thế")
+        camera_views = (
+            (self.btn_rqt_cam_f, "/front_camera/depth/image_raw"),
+            (self.btn_rqt_cam_r, "/rear_camera/depth/image_raw"),
+            (self.btn_rqt_cam_ai, "/ai_camera/color/image_raw"),
+            (self.btn_rqt_pose, "/pose/image_debug"),
+        )
+        for button, topic in camera_views:
+            button.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, name=topic: self._launch_rqt_image_view(name))
+            rqt_row.addWidget(button, 1)
 
         cams_layout.addLayout(rqt_row)
         c_layout.addWidget(card_cams)
@@ -179,9 +131,13 @@ class SensorsAIDetailScreen(QWidget):
         nav_grid.setSpacing(10)
 
         self.card_lidar = MetricCard("LiDAR 360° (/scan)", "0.0 Hz", "Cự ly gần nhất: --")
-        self.card_odom = MetricCard("Wheel Odometry (/odom)", "0.0 Hz", "vx=0.00 wz=0.00")
+        self.card_odom = MetricCard("RF2O (/odom)", "0.0 Hz", "vx=0.00 wz=0.00")
         nav_grid.addWidget(self.card_lidar, 0, 0)
         nav_grid.addWidget(self.card_odom, 0, 1)
+        nav_grid.addWidget(
+            MetricCard("Wheel Odometry (/wheel/odom)", "-- Hz", "Chưa có dữ liệu"),
+            0, 2,
+        )
         nav_layout.addLayout(nav_grid)
 
         # TF Tree Status Row

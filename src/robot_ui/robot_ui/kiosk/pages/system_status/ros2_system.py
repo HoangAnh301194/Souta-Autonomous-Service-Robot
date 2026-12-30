@@ -122,6 +122,8 @@ class ROS2SystemDetailScreen(QWidget):
         self._init_ui()
 
     def _init_ui(self) -> None:
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(f"QWidget#ros2SystemDetailScreen {{ background-color: {KioskTheme.COLOR_BG}; }}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 12, 18, 16)
         layout.setSpacing(10)
@@ -140,11 +142,13 @@ class ROS2SystemDetailScreen(QWidget):
         # 2. Scroll Area
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setStyleSheet(f"QScrollArea {{ background: {KioskTheme.COLOR_BG}; border: none; }}")
+        scroll.viewport().setStyleSheet(f"background: {KioskTheme.COLOR_BG};")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         QScroller.grabGesture(scroll.viewport(), QScroller.LeftMouseButtonGesture)
 
         container = QWidget()
+        container.setStyleSheet(f"background: {KioskTheme.COLOR_BG};")
         c_layout = QVBoxLayout(container)
         c_layout.setContentsMargins(0, 0, 4, 0)
         c_layout.setSpacing(12)
@@ -157,7 +161,7 @@ class ROS2SystemDetailScreen(QWidget):
         card_layers, l_layout = create_section_card("QUẢN LÝ 5 LAYER KIẾN TRÚC PHẦN MỀM ROBOT", KioskTheme.COLOR_ACCENT)
 
         layers_info = [
-            ("layer_hardware", "Layer 1: Giao Tiếp Phần Cứng & Động Cơ", "hoverboard_driver, esp32_bridge, bms"),
+            ("layer_hardware", "Layer 1: Cảm Biến (1A) & Động Cơ (1B)", "lidar, rf2o, bno055 | motion: hoverboard_driver"),
             ("layer_navigation", "Layer 2: Điều Hướng Tự Hành Nav2", "nav2_bringup, amcl, costmap_2d, controller_server"),
             ("layer_slam", "Layer 3: Lập Bản Đồ SLAM Toolbox", "slam_toolbox, map_saver_server"),
             ("layer_perception", "Layer 4: Thị Giác Máy Tính AI Astra", "astra_camera, yolo_detector, hand_wave_pose"),

@@ -3,7 +3,7 @@
 Organizes:
 1. Power & Service: Deep 36V battery telemetry (Moving Average curve) & Water/Kettle status.
 2. Jetson Orin Nano Telemetry: CPU, GPU Tegra, RAM, SSD, SoC Temperature with >=75°C alarm.
-3. Connectivity: Local IP, Wi-Fi SSID & Signal Strength %, 9Router Gateway & Voice STT.
+3. Connectivity: Local IP, Wi-Fi SSID & Signal Strength %, Cổng 9Router & Nhận dạng giọng nói (STT).
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from robot_ui.kiosk.pages.system_status.contracts import (
     PowerWaterSnapshot,
 )
 from robot_ui.kiosk.pages.system_status.peripheral_panel import PeripheralDiagnosticsPanel
-from robot_ui.kiosk.pages.system_status.theme import KioskTheme
+from robot_ui.kiosk.pages.system_status.theme import KIOSK_BASE_QSS, KioskTheme
 
 
 class HardwareDetailScreen(QWidget):
@@ -52,6 +52,10 @@ class HardwareDetailScreen(QWidget):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("hardwareDetailScreen")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(KIOSK_BASE_QSS + f"""
+            QWidget#hardwareDetailScreen {{ background: {KioskTheme.COLOR_BG}; }}
+        """)
         self.icons = icons or {}
         self._init_ui()
 
@@ -63,7 +67,7 @@ class HardwareDetailScreen(QWidget):
         # 1. Header with Back button
         self.header = PageHeader(
             title="PHẦN CỨNG & NGUỒN ĐIỆN",
-            subtitle="Giám sát Tài nguyên Máy chủ Jetson, Ắc quy 36V & Kết nối Mạng",
+            subtitle="Tài nguyên Jetson, ắc quy 36 V và kết nối mạng",
             back_callback=self.back_requested.emit,
             back_icon_path=self.icons.get("back"),
             status_text="ĐANG KIỂM TRA...",
@@ -74,17 +78,23 @@ class HardwareDetailScreen(QWidget):
         # 2. Scroll Area
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("background: transparent; border: none;")
+        scroll.setStyleSheet(f"QScrollArea {{ background: {KioskTheme.COLOR_BG}; border: none; }}")
+        viewport = scroll.viewport()
+        viewport.setAttribute(Qt.WA_StyledBackground, True)
+        viewport.setStyleSheet(f"QWidget#qt_scrollarea_viewport {{ background: {KioskTheme.COLOR_BG}; }}")
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         QScroller.grabGesture(scroll.viewport(), QScroller.LeftMouseButtonGesture)
 
         container = QWidget()
+        container.setObjectName("statusScrollContent")
+        container.setAttribute(Qt.WA_StyledBackground, True)
+        container.setStyleSheet(f"QWidget#statusScrollContent {{ background: {KioskTheme.COLOR_BG}; }}")
         c_layout = QVBoxLayout(container)
         c_layout.setContentsMargins(0, 0, 4, 0)
         c_layout.setSpacing(12)
 
         # A. NGUỒN ĐIỆN ẮC QUY 36V & NƯỚC
-        card_power, p_layout = create_section_card("NGUỒN ĐIỆN ẮC QUY 36V & BÌNH PHỤC VỤ NƯỚC", "#22C55E")
+        card_power, p_layout = create_section_card("ẮC QUY 36 V VÀ BÌNH NƯỚC", "#22C55E")
         p_row = QHBoxLayout()
         p_row.setSpacing(14)
 
@@ -132,32 +142,17 @@ class HardwareDetailScreen(QWidget):
         c_layout.addWidget(card_power)
 
         # B. PROCESS MONITOR (GIÁM SÁT TIẾN TRÌNH CPU & RAM)
-        card_proc, proc_layout = create_section_card("GIÁM SÁT TIẾN TRÌNH HỆ THỐNG (PROCESS MONITOR)", "#38BDF8")
+        card_proc, proc_layout = create_section_card("TIẾN TRÌNH HỆ THỐNG", "#38BDF8")
 
         proc_top = QHBoxLayout()
-        lbl_proc_desc = QLabel("Xem danh sách các tiến trình chiếm dụng tài nguyên CPU / RAM cao nhất")
+        lbl_proc_desc = QLabel("Các tiến trình dùng nhiều CPU và RAM nhất")
         lbl_proc_desc.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_MUTED}; font-size: 11px;")
-        proc_top.addWidget(lbl_proc_desc)
-        proc_top.addStretch()
+        lbl_proc_desc.setWordWrap(True)
+        proc_top.addWidget(lbl_proc_desc, 1)
 
-        self.btn_toggle_proc = QPushButton("Hiện Tiến Trình (Process Monitor)")
-        self.btn_toggle_proc.setFixedHeight(34)
+        self.btn_toggle_proc = QPushButton("Hiện tiến trình")
+        self.btn_toggle_proc.setFixedHeight(KioskTheme.TOUCH_TARGET_MIN)
         self.btn_toggle_proc.setCursor(Qt.PointingHandCursor)
-        self.btn_toggle_proc.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {KioskTheme.COLOR_SURFACE_ALT};
-                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
-                border-radius: 6px;
-                color: {KioskTheme.COLOR_ACCENT};
-                font-size: 11px;
-                font-weight: bold;
-                padding: 0 12px;
-            }}
-            QPushButton:hover {{
-                background-color: {KioskTheme.COLOR_SURFACE_ACTIVE};
-                border-color: {KioskTheme.COLOR_ACCENT};
-            }}
-        """)
         self.btn_toggle_proc.clicked.connect(self._toggle_proc_table)
         proc_top.addWidget(self.btn_toggle_proc)
         proc_layout.addLayout(proc_top)
@@ -166,7 +161,7 @@ class HardwareDetailScreen(QWidget):
         # Table of processes
         self.table_proc = QTableWidget()
         self.table_proc.setColumnCount(5)
-        self.table_proc.setHorizontalHeaderLabels(["PID", "Tiến Trình (Process)", "% CPU", "RAM (MB)", "Trạng Thái"])
+        self.table_proc.setHorizontalHeaderLabels(["PID", "Tiến trình", "% CPU", "RAM (MB)", "Trạng thái"])
         self.table_proc.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table_proc.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table_proc.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
@@ -183,6 +178,10 @@ class HardwareDetailScreen(QWidget):
                 gridline-color: #1e2633;
                 font-family: monospace;
                 font-size: 11px;
+            }}
+            QTableCornerButton::section {{
+                background: {KioskTheme.COLOR_SURFACE};
+                border: none;
             }}
             QHeaderView::section {{
                 background-color: {KioskTheme.COLOR_SURFACE};
@@ -203,10 +202,10 @@ class HardwareDetailScreen(QWidget):
         j_grid = QGridLayout()
         j_grid.setSpacing(10)
 
-        self.card_cpu = MetricCard("Tải Vi Xử Lý CPU", "0.0%", "Nhiệt độ: --°C")
-        self.card_gpu = MetricCard("Nhân Đồ Họa GPU Tegra", "0.0%", "Nhiệt độ: --°C")
-        self.card_ram = MetricCard("Bộ Nhớ RAM", "0.0 / 0.0 GB", "0% đã dùng")
-        self.card_disk = MetricCard("Ổ Cứng SSD", "0.0 GB trống", "0% đã dùng")
+        self.card_cpu = MetricCard("Mức sử dụng CPU", "0.0%", "Nhiệt độ: --°C")
+        self.card_gpu = MetricCard("Mức sử dụng GPU Tegra", "0.0%", "Nhiệt độ: --°C")
+        self.card_ram = MetricCard("Bộ nhớ RAM", "0.0 / 0.0 GB", "0% đã dùng")
+        self.card_disk = MetricCard("Ổ SSD", "0.0 GB trống", "0% đã dùng")
 
         j_grid.addWidget(self.card_cpu, 0, 0)
         j_grid.addWidget(self.card_gpu, 0, 1)
@@ -226,9 +225,9 @@ class HardwareDetailScreen(QWidget):
         n_grid.setSpacing(10)
 
         self.card_ip = MetricCard("Địa chỉ IP", "127.0.0.1", "LAN / Wi-Fi")
-        self.card_wifi = MetricCard("Mạng Wi-Fi", "Connected", "Sóng: 0%")
-        self.card_router = MetricCard("9Router Gateway", "OFFLINE", "Port 20128 · LLM & TTS")
-        self.card_stt = MetricCard("Voice STT", "OFFLINE", "Groq Whisper")
+        self.card_wifi = MetricCard("Mạng Wi-Fi", "Chưa có dữ liệu", "Sóng: 0%")
+        self.card_router = MetricCard("Cổng 9Router", "OFFLINE", "Cổng 20128 · LLM & TTS")
+        self.card_stt = MetricCard("Nhận dạng giọng nói (STT)", "OFFLINE", "Groq Whisper")
         self.card_cloud = self.card_stt
 
         n_grid.addWidget(self.card_ip, 0, 0)
@@ -311,7 +310,7 @@ class HardwareDetailScreen(QWidget):
 
         router_st = HealthStatus.HEALTHY if snap.router_ok else HealthStatus.CRITICAL
         router_val = "ONLINE" if snap.router_ok else "OFFLINE"
-        self.card_router.update_data(router_val, f"Port {snap.router_port} · LLM & TTS", router_st)
+        self.card_router.update_data(router_val, f"Cổng {snap.router_port} · LLM & TTS", router_st)
 
         stt_st = HealthStatus.HEALTHY if snap.stt_ok else HealthStatus.CRITICAL
         stt_val = f"OK ({snap.stt_latency_ms}ms)" if snap.stt_ok else "LỖI API"
@@ -326,11 +325,11 @@ class HardwareDetailScreen(QWidget):
 
         # Update Header Health status
         if cpu_t >= 85.0 or snap.ram_pct >= 95.0:
-            self.header.set_status("CRITICAL", HealthStatus.CRITICAL)
+            self.header.set_status("GẶP LỖI", HealthStatus.CRITICAL)
         elif cpu_t >= 75.0 or snap.ram_pct >= 85.0 or not snap.router_ok:
             self.header.set_status("CẢNH BÁO", HealthStatus.WARNING)
         elif cpu_t > 0:
-            self.header.set_status("HEALTHY", HealthStatus.HEALTHY)
+            self.header.set_status("BÌNH THƯỜNG", HealthStatus.HEALTHY)
         else:
             self.header.set_status("ĐANG KHỞI TẠO", HealthStatus.UNKNOWN)
 
@@ -338,10 +337,10 @@ class HardwareDetailScreen(QWidget):
         """Toggle Process Monitor visibility."""
         if not self.table_proc.isHidden():
             self.table_proc.hide()
-            self.btn_toggle_proc.setText("Hiện Tiến Trình (Process Monitor)")
+            self.btn_toggle_proc.setText("Hiện tiến trình")
         else:
             self.table_proc.show()
-            self.btn_toggle_proc.setText("Ẩn Tiến Trình (Process Monitor)")
+            self.btn_toggle_proc.setText("Ẩn tiến trình")
             if self._last_top_processes:
                 self._update_process_table(self._last_top_processes)
 

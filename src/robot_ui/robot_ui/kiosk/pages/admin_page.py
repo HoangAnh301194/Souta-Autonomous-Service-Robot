@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import hmac
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from PyQt5.QtCore import Qt, QSize, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QPixmap
+from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtWidgets import (
     QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QStyle, QVBoxLayout, QWidget,
 )
 
 from robot_ui.kiosk.pages.base import check_wifi_connected
+from robot_ui.kiosk.pages.system_status.theme import KIOSK_BASE_QSS, KioskTheme
 
 
 class AdminPinDialog(QDialog):
@@ -27,9 +28,10 @@ class AdminPinDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(340)
         self.setObjectName("adminPinDialog")
+        self.setAttribute(Qt.WA_StyledBackground, True)
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(10)
+        root.setContentsMargins(24, 12, 24, 12)
+        root.setSpacing(5)
         title = QLabel("QUẢN TRỊ ROBOT")
         title.setObjectName("adminPinTitle")
         title.setAlignment(Qt.AlignCenter)
@@ -53,7 +55,7 @@ class AdminPinDialog(QDialog):
         root.addWidget(self.error)
 
         grid = QGridLayout()
-        grid.setSpacing(10)
+        grid.setSpacing(8)
         grid.setAlignment(Qt.AlignCenter)
         btn_w, btn_h = 72, 60
         for row, digits in enumerate((("1", "2", "3"), ("4", "5", "6"), ("7", "8", "9"))):
@@ -80,15 +82,20 @@ class AdminPinDialog(QDialog):
         cancel.setMinimumHeight(44)
         cancel.clicked.connect(self.reject)
         root.addWidget(cancel)
-        self.setStyleSheet("""
-            QDialog#adminPinDialog { background: #151d27; color: white; }
-            QLabel { color: #e3e7ed; font-size: 14px; }
-            QLabel#adminPinTitle { color: #f6c16a; font-size: 20px; font-weight: 700; }
-            QLabel#adminPinError { color: #ff8585; }
-            QLineEdit { color: white; background: #293849; border-radius: 8px; font-size: 22px; }
-            QPushButton { color: white; background: #344454; border: none;
-                          border-radius: 10px; font-size: 18px; font-weight: 700; }
-            QPushButton#adminPinConfirm { color: #161b23; background: #f6c16a; font-size: 18px; }
+        self.setStyleSheet(KIOSK_BASE_QSS + f"""
+            QDialog#adminPinDialog {{ background: {KioskTheme.COLOR_BG}; }}
+            QLabel {{ font-size: 14px; }}
+            QLabel#adminPinTitle {{ color: {KioskTheme.COLOR_ACCENT}; font-size: 20px; font-weight: 700; }}
+            QLabel#adminPinError {{ color: #ff8585; }}
+            QLineEdit {{
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                background: {KioskTheme.COLOR_SURFACE_ELEVATED};
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                border-radius: 8px;
+                font-size: 22px;
+            }}
+            QPushButton {{ font-size: 18px; font-weight: 700; }}
+            QPushButton#adminPinConfirm:enabled {{ color: {KioskTheme.COLOR_ACCENT}; }}
         """)
 
     def _check(self):
@@ -165,12 +172,12 @@ class AdminPage(QWidget):
         self.battery = QLabel("Pin: --")
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 18, 28, 24)
+        root.setContentsMargins(22, 18, 22, 24)
         root.setSpacing(14)
 
         # Header: Control cluster (Home, E-Stop, Back) + Title on Left, Status Bar on Right
         header = QHBoxLayout()
-        header.setSpacing(10)
+        header.setSpacing(8)
 
         # 1. Home button in top-left
         self.home_button = QPushButton()
@@ -178,12 +185,12 @@ class AdminPage(QWidget):
         self.home_button.setCursor(Qt.PointingHandCursor)
         self.home_button.setFixedSize(46, 46)
         self.home_button.setToolTip("Về màn hình chính")
+        self.home_button.setAccessibleName(self.home_button.toolTip())
         if home_icon and Path(home_icon).is_file():
             self.home_button.setIcon(QIcon(str(home_icon)))
             self.home_button.setIconSize(QSize(28, 28))
         else:
-            self.home_button.setText("🏠")
-            self.home_button.setStyleSheet("font-size: 22px;")
+            self.home_button.setText("Nhà")
         self.home_button.clicked.connect(self.home_requested.emit)
         header.addWidget(self.home_button)
 
@@ -193,12 +200,12 @@ class AdminPage(QWidget):
         self.emergency_button.setCursor(Qt.PointingHandCursor)
         self.emergency_button.setFixedSize(46, 46)
         self.emergency_button.setToolTip("DỪNG KHẨN CẤP")
+        self.emergency_button.setAccessibleName(self.emergency_button.toolTip())
         if emergency_icon and Path(emergency_icon).is_file():
             self.emergency_button.setIcon(QIcon(str(emergency_icon)))
             self.emergency_button.setIconSize(QSize(36, 36))
         else:
-            self.emergency_button.setText("🛑")
-            self.emergency_button.setStyleSheet("font-size: 24px;")
+            self.emergency_button.setText("Dừng")
         self.emergency_button.clicked.connect(self.emergency_stop_requested.emit)
         header.addWidget(self.emergency_button)
 
@@ -207,13 +214,8 @@ class AdminPage(QWidget):
         self.patrol_button.setObjectName("adminPatrolButton")
         self.patrol_button.setCursor(Qt.PointingHandCursor)
         self.patrol_button.setFixedSize(46, 46)
-        self.patrol_button.setToolTip("Bắt đầu tuần tra")
-        if start_nav_icon and Path(start_nav_icon).is_file():
-            self.patrol_button.setIcon(QIcon(str(start_nav_icon)))
-            self.patrol_button.setIconSize(QSize(36, 36))
-        else:
-            self.patrol_button.setText("▶")
-            self.patrol_button.setStyleSheet("font-size: 20px; color: #10b981;")
+        self.patrol_button.setIconSize(QSize(30, 30))
+        self.update_patrol_state(False)
         self.patrol_button.clicked.connect(self.patrol_toggle_requested.emit)
         header.addWidget(self.patrol_button)
 
@@ -223,12 +225,12 @@ class AdminPage(QWidget):
         self.back_button.setCursor(Qt.PointingHandCursor)
         self.back_button.setFixedSize(46, 46)
         self.back_button.setToolTip("Quay lại")
+        self.back_button.setAccessibleName(self.back_button.toolTip())
         if back_icon and Path(back_icon).is_file():
             self.back_button.setIcon(QIcon(str(back_icon)))
             self.back_button.setIconSize(QSize(32, 32))
         else:
             self.back_button.setText("‹")
-            self.back_button.setStyleSheet("color: #ffb32c; font-size: 26px; font-weight: 700;")
         self.back_button.clicked.connect(self.back_requested)
         header.addWidget(self.back_button)
 
@@ -236,7 +238,7 @@ class AdminPage(QWidget):
         title_box.setSpacing(2)
         title = QLabel("QUẢN TRỊ ROBOT")
         title.setObjectName("adminTitle")
-        subtitle = QLabel("Trung tâm điều khiển và cấu hình chuyên sâu")
+        subtitle = QLabel("Điều khiển và giám sát hệ thống")
         subtitle.setObjectName("adminSubtitle")
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
@@ -290,190 +292,142 @@ class AdminPage(QWidget):
         root.addLayout(header)
 
         # Status Banner
-        self.status_banner = QLabel("Trạng thái: Sẵn sàng")
+        self.status_banner = QLabel("Trạng thái robot: Chưa có dữ liệu")
         self.status_banner.setObjectName("adminStatusBanner")
         self.status_banner.setMinimumHeight(36)
         root.addWidget(self.status_banner)
 
-        # Grid of 6 launcher buttons (Icon on top, Name below icon)
         grid = QGridLayout()
-        grid.setSpacing(24)
-        grid.setAlignment(Qt.AlignCenter)
+        grid.setSpacing(12)
+        for column in range(3):
+            grid.setColumnStretch(column, 1)
+        for row in range(2):
+            grid.setRowStretch(row, 1)
 
-        def make_launcher_icon(
-            title_text: str,
+        def make_launcher(
+            title: str,
+            subtitle: str,
             icon_file: Path | None,
-            obj_name: str,
-            callback,
+            object_name: str,
+            callback: Callable[[], object],
         ) -> QPushButton:
-            btn = QPushButton()
-            btn.setObjectName(obj_name)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedSize(168, 135)
-            layout = QVBoxLayout(btn)
-            layout.setContentsMargins(10, 14, 10, 12)
-            layout.setSpacing(8)
+            button = QPushButton()
+            button.setObjectName(object_name)
+            button.setProperty("launcher", True)
+            button.setAccessibleName(title)
+            button.setAccessibleDescription(subtitle)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setMinimumHeight(112)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            layout = QVBoxLayout(button)
+            layout.setContentsMargins(12, 10, 12, 10)
+            layout.setSpacing(4)
             layout.setAlignment(Qt.AlignCenter)
 
-            icon_lbl = QLabel()
-            icon_lbl.setFixedSize(68, 68)
-            icon_lbl.setAlignment(Qt.AlignCenter)
-            if icon_file and Path(icon_file).is_file():
-                pm = QPixmap(str(icon_file))
-                if not pm.isNull():
-                    icon_lbl.setPixmap(pm.scaled(64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            layout.addWidget(icon_lbl, 0, Qt.AlignCenter)
+            pixmap = QPixmap(str(icon_file)) if icon_file else QPixmap()
+            if not pixmap.isNull():
+                icon = QLabel()
+                icon.setPixmap(pixmap.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                icon.setAlignment(Qt.AlignCenter)
+                icon.setAttribute(Qt.WA_TransparentForMouseEvents)
+                layout.addWidget(icon)
 
-            t = QLabel(title_text)
-            t.setObjectName("launcherTitle")
-            t.setAlignment(Qt.AlignCenter)
-            t.setWordWrap(True)
-            layout.addWidget(t, 0, Qt.AlignCenter)
+            for text, name in ((title, "launcherTitle"), (subtitle, "launcherSubtitle")):
+                label = QLabel(text)
+                label.setObjectName(name)
+                label.setAlignment(Qt.AlignCenter)
+                label.setWordWrap(True)
+                label.setAttribute(Qt.WA_TransparentForMouseEvents)
+                layout.addWidget(label)
 
-            btn.clicked.connect(callback)
-            return btn
+            button.clicked.connect(callback)
+            return button
 
-        # 1. System Configuration (Hàng 1, Cột 1)
-        self.btn_status = make_launcher_icon(
-            "Cấu hình Hệ thống",
+        self.btn_status = make_launcher(
+            "Trạng thái hệ thống",
+            "Giám sát cảm biến, nguồn và ROS 2",
             status_icon,
             "adminSystemStatusButton",
             lambda: (self.system_status_requested.emit(), self.system_config_requested.emit()),
         )
         grid.addWidget(self.btn_status, 0, 0)
 
-        # 2. SLAM Config (Hàng 1, Cột 2)
-        self.btn_slam = make_launcher_icon(
-            "SLAM Config",
+        self.btn_slam = make_launcher(
+            "Lập bản đồ SLAM",
+            "Tạo và quản lý bản đồ",
             slam_icon,
             "adminSlamButton",
             self.slam_requested,
         )
         grid.addWidget(self.btn_slam, 0, 1)
 
-        # 3. Navigation Config (Hàng 1, Cột 3)
-        self.btn_nav_config = make_launcher_icon(
-            "Navigation Config",
+        self.btn_nav_config = make_launcher(
+            "Cấu hình điều hướng",
+            "Thiết lập điểm đến và tuyến tuần tra",
             nav_icon,
             "adminNavButton",
             self.navigation_requested,
         )
         grid.addWidget(self.btn_nav_config, 0, 2)
 
-        # 4. Detection Debug (Hàng 2, Cột 1)
-        self.btn_detection = make_launcher_icon(
-            "Detection Debug",
+        self.btn_detection = make_launcher(
+            "Kiểm tra nhận diện",
+            "Xem camera và kết quả nhận diện",
             detection_icon,
             "adminDetectionButton",
             self.detection_debug_requested,
         )
         grid.addWidget(self.btn_detection, 1, 0)
 
-        # 5. Start Navigation (Hàng 2, Cột 2)
-        self.btn_start_nav = make_launcher_icon(
-            "Bắt đầu Điều hướng",
+        self.btn_start_nav = make_launcher(
+            "Bắt đầu điều hướng",
+            "Mở trang chọn điểm đến",
             start_nav_icon,
             "adminStartNavButton",
             self.start_nav_requested,
         )
         grid.addWidget(self.btn_start_nav, 1, 1)
 
-        # 6. Stop Navigation (Hàng 2, Cột 3)
-        self.btn_stop_nav = make_launcher_icon(
-            "Dừng Điều hướng",
+        self.btn_stop_nav = make_launcher(
+            "Dừng điều hướng",
+            "Hủy lệnh di chuyển hiện tại",
             stop_nav_icon,
             "adminStopNavButton",
             self.stop_nav_requested,
         )
         grid.addWidget(self.btn_stop_nav, 1, 2)
 
-        root.addLayout(grid)
-        root.addStretch()
+        root.addLayout(grid, 1)
 
-        self.setStyleSheet("""
-            QWidget#adminPage { background: #000000; }
-            QLabel { color: #dce2e7; }
-            QLabel#adminTitle { color: #f6c16a; font-size: 26px; font-weight: 800; }
-            QLabel#adminSubtitle { color: #8896a6; font-size: 13px; font-weight: 500; }
-            QWidget#adminHeaderBadge {
-                background: #0f1318;
-                border: 1px solid #202732;
-                border-radius: 10px;
-            }
-            QLabel#adminBadgeText { color: #f0f4f8; font-size: 14px; font-weight: 700; }
-            QLabel#adminStatusBanner {
-                background: #0d1217;
-                color: #a4b3c4;
-                border: 1px solid #1f2733;
-                border-radius: 9px;
-                padding: 6px 14px;
+        self.setStyleSheet(KIOSK_BASE_QSS + f"""
+            QWidget#adminPage {{ background: {KioskTheme.COLOR_BG}; }}
+            QLabel {{ color: {KioskTheme.COLOR_TEXT_PRIMARY}; }}
+            QLabel#adminTitle {{ color: {KioskTheme.COLOR_ACCENT}; font-size: 24px; font-weight: 800; }}
+            QLabel#adminSubtitle {{ color: {KioskTheme.COLOR_TEXT_SECONDARY}; font-size: 12px; }}
+            QWidget#adminHeaderBadge, QLabel#adminStatusBanner {{
+                background: {KioskTheme.COLOR_SURFACE};
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                border-radius: 8px;
+            }}
+            QLabel#adminBadgeText {{ font-size: 14px; font-weight: 700; }}
+            QLabel#adminStatusBanner {{
+                color: {KioskTheme.COLOR_TEXT_SECONDARY};
+                padding: 6px 12px;
                 font-size: 13px;
-                font-weight: 600;
-            }
-            QPushButton#adminBackButton {
-                background: #0f141a;
-                border: 1px solid #232e3d;
+            }}
+            QPushButton#adminBackButton {{ font-size: 24px; font-weight: 700; }}
+            QPushButton#adminEmergencyButton {{ color: #ff8585; font-weight: 700; }}
+            QPushButton[launcher="true"] {{
+                background: {KioskTheme.COLOR_SURFACE};
                 border-radius: 12px;
-            }
-            QPushButton#adminBackButton:hover {
-                background: #17202c;
-                border-color: #3b4e64;
-            }
-            QPushButton#adminBackButton:pressed {
-                background: #1c2738;
-                border: 2px solid #f6c16a;
-            }
-            QPushButton#adminFullscreenButton {
-                background: #0f141a;
-                border: 1px solid #232e3d;
-                border-radius: 12px;
-                color: #e0e0e0;
-                font-size: 18px;
-                font-weight: 700;
-            }
-            QPushButton#adminFullscreenButton:hover {
-                background: #17202c;
-                border-color: #3b4e64;
-                color: #f6c16a;
-            }
-            QPushButton#adminFullscreenButton:pressed {
-                background: #1c2738;
-                border: 2px solid #f6c16a;
-                color: #ffffff;
-            }
-            QPushButton#adminDetectionButton,
-            QPushButton#adminSlamButton,
-            QPushButton#adminNavButton,
-            QPushButton#adminStartNavButton,
-            QPushButton#adminStopNavButton,
-            QPushButton#adminSystemStatusButton {
-                background: #0d1218;
-                border: 1px solid #1c2532;
-                border-radius: 18px;
-            }
-            QPushButton#adminDetectionButton:hover,
-            QPushButton#adminSlamButton:hover,
-            QPushButton#adminNavButton:hover,
-            QPushButton#adminStartNavButton:hover,
-            QPushButton#adminStopNavButton:hover,
-            QPushButton#adminSystemStatusButton:hover {
-                background: #141d27;
-                border-color: #3b4e64;
-            }
-            QPushButton#adminDetectionButton:pressed,
-            QPushButton#adminSlamButton:pressed,
-            QPushButton#adminNavButton:pressed,
-            QPushButton#adminStartNavButton:pressed,
-            QPushButton#adminStopNavButton:pressed,
-            QPushButton#adminSystemStatusButton:pressed {
-                background: #192432;
-                border: 2px solid #f6c16a;
-            }
-            QLabel#launcherTitle {
-                color: #ffffff;
-                font-size: 14px;
-                font-weight: 700;
-            }
+            }}
+            QPushButton[launcher="true"]:hover {{ background: {KioskTheme.COLOR_SURFACE_ELEVATED}; }}
+            QPushButton[launcher="true"]:pressed {{
+                background: {KioskTheme.COLOR_SURFACE_ACTIVE};
+                border-color: {KioskTheme.COLOR_ACCENT};
+            }}
+            QLabel#launcherTitle {{ font-size: 16px; font-weight: 700; }}
+            QLabel#launcherSubtitle {{ color: {KioskTheme.COLOR_TEXT_SECONDARY}; font-size: 12px; }}
         """)
 
         self.update_wifi()
@@ -482,11 +436,12 @@ class AdminPage(QWidget):
     def update_fullscreen_button(self, is_fullscreen: bool) -> None:
         """Update single button icon and tooltip alternating between fullscreen and windowed mode."""
         if is_fullscreen:
-            self.fullscreen_button.setText("🗗")
+            self.fullscreen_button.setText("Thu")
             self.fullscreen_button.setToolTip("Thoát toàn màn hình (Esc hoặc F11)")
         else:
-            self.fullscreen_button.setText("🗖")
+            self.fullscreen_button.setText("Toàn")
             self.fullscreen_button.setToolTip("Toàn màn hình (F11)")
+        self.fullscreen_button.setAccessibleName(self.fullscreen_button.toolTip())
 
     def update_wifi(self) -> None:
         self.set_wifi(check_wifi_connected())
@@ -552,11 +507,9 @@ class AdminPage(QWidget):
         icon_path = self.stop_nav_icon if is_patrolling else self.start_nav_icon
         tooltip = "Tạm dừng tuần tra" if is_patrolling else "Bắt đầu tuần tra"
         self.patrol_button.setToolTip(tooltip)
+        self.patrol_button.setAccessibleName(tooltip)
         if icon_path and Path(icon_path).is_file():
             self.patrol_button.setIcon(QIcon(str(icon_path)))
-            self.patrol_button.setText("")
         else:
-            self.patrol_button.setText("⏸" if is_patrolling else "▶")
-            self.patrol_button.setStyleSheet(
-                "font-size: 20px; color: #f59e0b;" if is_patrolling else "font-size: 20px; color: #10b981;"
-            )
+            icon = QStyle.SP_MediaPause if is_patrolling else QStyle.SP_MediaPlay
+            self.patrol_button.setIcon(self.style().standardIcon(icon))
