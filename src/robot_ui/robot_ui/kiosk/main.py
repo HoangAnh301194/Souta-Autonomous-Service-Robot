@@ -189,6 +189,10 @@ def main(args: list[str] | None = None) -> int:
         window.resize(1024, 600)
         window.show()
     else:
+        screen = application.primaryScreen()
+        if screen is not None:
+            window.setGeometry(screen.geometry())
+        window.setWindowFlag(Qt.FramelessWindowHint, True)
         window.showFullScreen()
 
     ros_thread = threading.Thread(target=executor.spin, name="robot-ui-ros", daemon=True)
