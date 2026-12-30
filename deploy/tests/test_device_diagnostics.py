@@ -181,6 +181,108 @@ class DeviceDiagnosticsTests(unittest.TestCase):
             self.assertEqual(startup.health_summary()["imu"]["state"], STATE_HEALTHY)
             self.assertEqual(startup.health_summary()["imu"]["retries"], 1)
 
+    def test_cold_boot_missing_lidar_recovers_via_late_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            readiness = Mock()
+            readiness.live.side_effect = lambda topics: set(topics)
+            readiness.rates.return_value = {}
+            startup = Startup(
+                workspace, workspace, readiness,
+                SimpleNamespace(
+                    headless=True, enable_imu=False, serials=("f", "r", "a"),
+                    timeout=1.0, max_retries=3, recovery_cooldown=0.0,
+                ),
+            )
+            lidar_state = {"present": False, "path": "/dev/ttyUSB0"}
+            startup.diagnostics = DeviceDiagnostics(
+                camera_serials=("f", "r", "a"),
+                usb_scanner=lambda: {},
+                serial_checker=lambda cands, *_: {
+                    "physical_status": PHYS_CONNECTED if (lidar_state["present"] and "/dev/rplidar" in cands) else PHYS_DISCONNECTED,
+                    "device_path": lidar_state["path"] if lidar_state["present"] else "",
+                    "accessible": True,
+                    "path_changed": False,
+                },
+                i2c_checker=lambda *_: {"physical_status": PHYS_DISCONNECTED, "device_path": "/dev/i2c-7"},
+                alsa_checker=lambda: {"cards": [], "busy_capture": False, "status": PHYS_DISCONNECTED},
+                scan_interval_sec=0.0,
+            )
+            with redirect_stdout(io.StringIO()), \
+                    patch.object(startup, "launch_ready", return_value={"/robot_status"}):
+                startup.bring_up(None, None, {})
+            self.assertEqual(startup.health_summary()["lidar"]["state"], "MISSING")
+            self.assertIn("lidar", startup.waiting_reconnect)
+
+            ticks = {"count": 0}
+
+            def tick():
+                ticks["count"] += 1
+                if ticks["count"] == 1:
+                    lidar_state["present"] = True
+                elif ticks["count"] >= 4:
+                    startup.stopping = True
+
+            readiness.tick.side_effect = tick
+            with patch.object(startup, "stop"), \
+                    patch.object(startup, "launch_ready", return_value={"/scan", "/odom"}) as launch_ready, \
+                    redirect_stdout(io.StringIO()):
+                startup.supervise()
+            launch_ready.assert_called_once()
+            self.assertEqual(startup.specs["lidar"]["arguments"]["lidar_port"], "/dev/ttyUSB0")
+            self.assertEqual(startup.health_summary()["lidar"]["state"], STATE_HEALTHY)
+
+    def test_partial_astra_cold_boot_late_discovers_third_camera(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            readiness = Mock()
+            readiness.live.side_effect = lambda topics: set(topics)
+            readiness.rates.return_value = {}
+            startup = Startup(
+                workspace, workspace, readiness,
+                SimpleNamespace(
+                    headless=True, enable_imu=False, serials=("17110310855", "17122514440", "17122611013"),
+                    timeout=1.0, max_retries=3, recovery_cooldown=0.0,
+                ),
+            )
+            usb_state = {
+                "1-1.2.2": {"idVendor": "2bc5", "idProduct": "0403", "serial": "17110310855", "path": "/sys/bus/usb/devices/1-1.2.2"},
+                "1-1.3.2": {"idVendor": "2bc5", "idProduct": "0403", "serial": "17122611013", "path": "/sys/bus/usb/devices/1-1.3.2"},
+            }
+            startup.diagnostics = DeviceDiagnostics(
+                camera_serials=("17110310855", "17122514440", "17122611013"),
+                usb_scanner=lambda: dict(usb_state),
+                serial_checker=lambda *_: {"physical_status": PHYS_DISCONNECTED, "device_path": "", "accessible": False, "path_changed": False},
+                i2c_checker=lambda *_: {"physical_status": PHYS_DISCONNECTED, "device_path": "/dev/i2c-7"},
+                alsa_checker=lambda: {"cards": [], "busy_capture": False, "status": PHYS_DISCONNECTED},
+                scan_interval_sec=0.0,
+            )
+            with redirect_stdout(io.StringIO()), \
+                    patch.object(startup, "launch_ready", return_value={"/front_camera/depth/image_raw", "/front_camera/depth/camera_info", "/ai_camera/depth/image_raw"}):
+                startup.bring_up(
+                    None, None,
+                    {"present": {
+                        "front": {"usb": "/sys/bus/usb/devices/1-1.2.2"},
+                        "ai": {"usb": "/sys/bus/usb/devices/1-1.3.2"},
+                    }, "rgb": None},
+                )
+            self.assertEqual(startup.health_summary()["cameras"]["state"], STATE_DEGRADED)
+            self.assertEqual(startup.specs["cameras"]["arguments"]["enable_rear"], "false")
+            self.assertIn("astra_rear", startup._missing_camera_devices)
+
+            # Rear camera appears late.
+            usb_state["1-1.1.2"] = {
+                "idVendor": "2bc5", "idProduct": "0403", "serial": "17122514440",
+                "path": "/sys/bus/usb/devices/1-1.1.2",
+            }
+            startup.diagnostics.poll(force=True)
+            with patch.object(startup, "stop"), redirect_stdout(io.StringIO()):
+                startup._check_late_discovery()
+            self.assertEqual(startup.specs["cameras"]["arguments"]["enable_rear"], "true")
+            self.assertNotIn("astra_rear", startup._missing_camera_devices)
+            self.assertIn("/rear_camera/depth/image_raw", startup.specs["cameras"]["topics"])
+            self.assertIn("cameras", startup.recovery_queue)
+
 
 if __name__ == "__main__":
     unittest.main()

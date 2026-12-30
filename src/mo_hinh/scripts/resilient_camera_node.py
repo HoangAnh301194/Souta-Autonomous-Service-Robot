@@ -57,6 +57,7 @@ class ResilientCameraNode(Node):
         self._running = True
         self._connected = False
         self._current_device = self.video_device_param
+        self._actual_fps = self.framerate
         self._lock = threading.Lock()
 
         # Thread thu nhận hình ảnh liên tục
@@ -167,6 +168,7 @@ class ResilientCameraNode(Node):
             actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) if cap.get(cv2.CAP_PROP_FRAME_WIDTH) > 0 else self.image_width
             actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) if cap.get(cv2.CAP_PROP_FRAME_HEIGHT) > 0 else self.image_height
             actual_fps = cap.get(cv2.CAP_PROP_FPS) if cap.get(cv2.CAP_PROP_FPS) > 0 else self.framerate
+            self._actual_fps = float(actual_fps)
 
             self.get_logger().info(
                 f"[RESILIENT_CAM] Đã KẾT NỐI camera thành công tại {target_dev} "
@@ -196,9 +198,9 @@ class ResilientCameraNode(Node):
     def _capture_loop(self) -> None:
         """Vòng lặp thu nhận hình ảnh liên tục với khả năng tự phục hồi khi rút cáp."""
         warn_logged = False
-        # Nếu framerate >= 28 thì không throttle phần mềm (để camera chạy tối đa 30 FPS)
-        # Nếu framerate < 28 (vd: 15 FPS) thì throttle theo ngưỡng 0.75 * interval để lấy chuẩn xác 1/2 số frame
-        throttle_threshold = ((1.0 / self.framerate) * 0.75) if (0.0 < self.framerate < 28.0) else 0.0
+        # Chỉ throttle phần mềm khi phần cứng thực sự chạy nhanh hơn framerate yêu cầu (>20%)
+        # để tránh vứt nhầm frame do jitter khi V4L2 đã khóa đúng 15 FPS.
+        throttle_threshold = 0.0
         last_pub_time = 0.0
 
         while self._running and rclpy.ok():
@@ -213,6 +215,16 @@ class ResilientCameraNode(Node):
 
                 if self._open_camera():
                     warn_logged = False
+                    if 0.0 < self.framerate < 28.0 and self._actual_fps > self.framerate * 1.2:
+                        throttle_threshold = (1.0 / self.framerate) * 0.75
+                    else:
+                        throttle_threshold = 0.0
+                    last_pub_time = 0.0
+                    self.get_logger().info(
+                        f"[RESILIENT_CAM] Software throttle: "
+                        f"{f'{throttle_threshold * 1000:.1f}ms' if throttle_threshold > 0 else 'OFF'} "
+                        f"(target={self.framerate:.1f}fps, actual={self._actual_fps:.1f}fps)"
+                    )
                 elif not self.reconnect_on_loss:
                     self.get_logger().warn("Camera input is unavailable; restart startup to verify identity again.")
                     return

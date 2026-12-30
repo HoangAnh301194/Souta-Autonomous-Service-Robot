@@ -24,6 +24,7 @@ from robot_startup import (
     STATE_DISABLED,
     STATE_FAILED,
     STATE_HEALTHY,
+    STATE_MISSING,
     STATE_RECOVERING,
     TRACKING,
     Startup,
@@ -218,9 +219,9 @@ class StartupTests(unittest.TestCase):
         summary = startup.health_summary()
         self.assertEqual(summary["kiosk"]["state"], STATE_DISABLED)
         self.assertEqual(summary["imu"]["state"], STATE_DISABLED)
-        self.assertEqual(summary["cameras"]["state"], STATE_DISABLED)
-        self.assertEqual(summary["yolo"]["state"], STATE_DISABLED)
-        self.assertEqual(summary["pose"]["state"], STATE_DISABLED)
+        self.assertEqual(summary["cameras"]["state"], STATE_MISSING)
+        self.assertEqual(summary["yolo"]["state"], STATE_MISSING)
+        self.assertEqual(summary["pose"]["state"], STATE_MISSING)
         self.assertEqual(summary["lidar"]["state"], STATE_HEALTHY)
 
     def test_event_topic_silence_does_not_trigger_stale_fault(self):

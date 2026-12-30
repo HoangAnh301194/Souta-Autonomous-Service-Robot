@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
 
-VALID_M4_STATES = ("HEALTHY", "DEGRADED", "RECOVERING", "FAILED", "DISABLED")
+VALID_M4_STATES = ("HEALTHY", "DEGRADED", "RECOVERING", "FAILED", "DISABLED", "MISSING")
 DEVICE_STATUS_FIELDS = (
     "physical_status", "comm_status", "ros_status", "driver_status", "recovery_status",
 )
@@ -68,7 +68,7 @@ def map_m4_state_to_health_status(state: str, *, active: Optional[bool] = True) 
     normalized = str(state).upper().strip()
     if normalized == "HEALTHY":
         return HealthStatus.HEALTHY
-    if normalized in ("DEGRADED", "RECOVERING"):
+    if normalized in ("DEGRADED", "RECOVERING", "MISSING"):
         return HealthStatus.WARNING
     if normalized == "FAILED":
         return HealthStatus.CRITICAL

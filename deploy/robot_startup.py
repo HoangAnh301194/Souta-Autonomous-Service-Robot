@@ -28,12 +28,13 @@ IMU = "/imu/data"
 # Event topics publish irregularly and must not be flagged stale by silence.
 EVENT_TOPICS = frozenset()
 
-# Module health states (M4.1).
+# Module health states (M4.1 / Cold Boot USB Recovery).
 STATE_HEALTHY = "HEALTHY"
 STATE_DEGRADED = "DEGRADED"
 STATE_RECOVERING = "RECOVERING"
 STATE_FAILED = "FAILED"
 STATE_DISABLED = "DISABLED"
+STATE_MISSING = "MISSING"
 
 # Ordered downstream dependents restarted when an upstream stage recovers (M4.2).
 STAGE_DEPENDENTS = {
@@ -212,6 +213,7 @@ class Startup:
         self.healthy_since = {}
         self.diagnostics = None
         self.waiting_reconnect = {}
+        self._missing_camera_devices = set()
         self._last_health_flush = -float("inf")
         self._device_topic_map = {
             "astra_front": DEPTH["front"],
@@ -391,6 +393,50 @@ class Startup:
             self.stop(stage)
         return ready
 
+    def _camera_topics_for_args(self, camera_args):
+        topics = []
+        for role in CAMERA_ROLES:
+            if camera_args.get(f"enable_{role}") == "true":
+                topics.append(DEPTH[role])
+                if role in CAMERA_INFO:
+                    topics.append(CAMERA_INFO[role])
+        if camera_args.get("enable_ai_rgb") == "true":
+            topics.append(RGB)
+        return topics
+
+    def _check_late_discovery(self):
+        if self.diagnostics is None:
+            return
+        devices, _ = self.diagnostics.snapshot()
+        # 1. Partial Astra cold-boot recovery: expand camera_args when a missing role appears.
+        if self._missing_camera_devices and "cameras" in self.specs:
+            newly_found = []
+            for dev_key in sorted(self._missing_camera_devices):
+                info = devices.get(dev_key, {})
+                if info.get("physical_status") == "CONNECTED":
+                    if dev_key == "ai_rgb":
+                        if devices.get("astra_ai", {}).get("physical_status") != "CONNECTED":
+                            continue
+                    newly_found.append(dev_key)
+            if newly_found:
+                spec = self.specs["cameras"]
+                for dev_key in newly_found:
+                    self._missing_camera_devices.discard(dev_key)
+                    if dev_key == "ai_rgb":
+                        spec["arguments"]["enable_ai_rgb"] = "true"
+                    elif dev_key.startswith("astra_"):
+                        role = dev_key.removeprefix("astra_")
+                        spec["arguments"][f"enable_{role}"] = "true"
+                new_topics = self._camera_topics_for_args(spec["arguments"])
+                spec["topics"] = list(new_topics)
+                spec["outputs"] = set(new_topics)
+                spec["required"] = set(new_topics)
+                for topic in new_topics:
+                    self.topic_owners[topic] = "cameras"
+                report("INFO", f"Late discovery: cameras detected ({', '.join(newly_found)}); scheduling camera refresh.")
+                self.waiting_reconnect.pop("cameras", None)
+                self._schedule_recovery("cameras", f"late discovery: {', '.join(newly_found)}")
+
     def bring_up(self, esp, lidar, cameras):
         if self.diagnostics is None:
             self.diagnostics = DeviceDiagnostics(
@@ -436,8 +482,15 @@ class Startup:
             else:
                 self.set_state("lidar", STATE_FAILED, "initial readiness failed")
         else:
-            self.set_state("lidar", STATE_DISABLED, "no verified LiDAR port", retries=0)
-            report("SKIP", "LiDAR and RF2O odometry: no verified LiDAR port.")
+            fallback_lidar = getattr(self.args, "lidar_port", None) or "/dev/rplidar"
+            self._record_spec(
+                "lidar", "layer1_bringup", "layer1.launch.py", ["/scan", "/odom"], {"/scan", "/odom"},
+                sensor_only="true", enable_imu="false", enable_lidar="true",
+                lidar_port=fallback_lidar, rf2o_odom_topic="/odom",
+            )
+            self.waiting_reconnect["lidar"] = ["lidar"]
+            self.set_state("lidar", STATE_MISSING, "no verified LiDAR port at startup; waiting reconnect", retries=0)
+            report("WAIT", "LiDAR and RF2O odometry: missing at startup; waiting for reconnect.")
 
         if self.args.enable_imu:
             imu_ready = self.launch_ready(
@@ -455,56 +508,68 @@ class Startup:
             report("SKIP", "BNO055 IMU: pass --enable-imu to probe I2C and require /imu/data.")
 
         present = cameras.get("present", {})
-        inputs = []
-        for role in present:
-            inputs.append(DEPTH[role])
-            if role in CAMERA_INFO:
-                inputs.append(CAMERA_INFO[role])
-        if cameras.get("rgb"):
-            inputs.append(RGB)
+        self._missing_camera_devices = {
+            f"astra_{role}" for role in CAMERA_ROLES if role not in present
+        }
+        if not cameras.get("rgb"):
+            self._missing_camera_devices.add("ai_rgb")
+
+        camera_args = {
+            **{f"{role}_serial": serial for role, serial in zip(CAMERA_ROLES, self.args.serials)},
+            **{f"enable_{role}": enabled(role in present) for role in CAMERA_ROLES},
+            "enable_ai_rgb": enabled(bool(cameras.get("rgb"))),
+            "strict_rgb_identity": "true",
+        }
+        inputs = self._camera_topics_for_args(camera_args)
         ready_cameras = set()
         if inputs:
-            camera_args = {
-                **{f"{role}_serial": serial for role, serial in zip(CAMERA_ROLES, self.args.serials)},
-                **{f"enable_{role}": enabled(role in present) for role in CAMERA_ROLES},
-                "enable_ai_rgb": enabled(bool(cameras.get("rgb"))),
-                "strict_rgb_identity": "true",
-            }
             ready_cameras = self.launch_ready(
                 "cameras", "mo_hinh", "three_astra.launch.py", inputs, **camera_args,
             )
             self._record_spec("cameras", "mo_hinh", "three_astra.launch.py", inputs, inputs, **camera_args)
             if ready_cameras:
                 self.dependencies["cameras"] = ready_cameras
-                state = STATE_HEALTHY if ready_cameras == set(inputs) else STATE_DEGRADED
-                reason = "topics live" if state == STATE_HEALTHY else "partial camera streams live"
+                partial = bool(self._missing_camera_devices) or ready_cameras != set(inputs)
+                state = STATE_DEGRADED if partial else STATE_HEALTHY
+                if ready_cameras != set(inputs):
+                    reason = "partial camera streams live"
+                elif self._missing_camera_devices:
+                    reason = f"missing cameras at startup: {', '.join(sorted(self._missing_camera_devices))}"
+                else:
+                    reason = "topics live"
                 self.set_state("cameras", state, reason, retries=0)
                 self.healthy_since["cameras"] = time.monotonic()
             else:
                 self.set_state("cameras", STATE_FAILED, "initial readiness failed")
         else:
-            self.set_state("cameras", STATE_DISABLED, "no verified cameras present", retries=0)
+            self._record_spec("cameras", "mo_hinh", "three_astra.launch.py", [], set(), **camera_args)
+            self.waiting_reconnect["cameras"] = sorted(self._missing_camera_devices)
+            self.set_state("cameras", STATE_MISSING, "no verified cameras at startup; waiting reconnect", retries=0)
 
         for role, filename in (("front", "cam_truoc.yaml"), ("rear", "cam_sau.yaml")):
             stage = f"{role}-obstacles"
             config = self.workspace / "my_map" / filename
             required = {DEPTH[role], CAMERA_INFO[role]}
-            if required <= ready_cameras and required <= self._check_live(required) and config.is_file():
-                obs_args = {
-                    "enable_front": enabled(role == "front"),
-                    "enable_rear": enabled(role == "rear"),
-                    "enable_debug": "false",
-                    "use_sim_time": "false",
-                    "front_config": str(self.workspace / "my_map" / "cam_truoc.yaml"),
-                    "rear_config": str(self.workspace / "my_map" / "cam_sau.yaml"),
-                }
+            obs_args = {
+                "enable_front": enabled(role == "front"),
+                "enable_rear": enabled(role == "rear"),
+                "enable_debug": "false",
+                "use_sim_time": "false",
+                "front_config": str(self.workspace / "my_map" / "cam_truoc.yaml"),
+                "rear_config": str(self.workspace / "my_map" / "cam_sau.yaml"),
+            }
+            if not config.is_file():
+                self.set_state(stage, STATE_DISABLED, "calibration file missing", retries=0)
+                report("SKIP", f"{role} obstacle detector: calibration file missing.")
+                continue
+            self._record_spec(
+                stage, "depth_obstacle_detector", "dual_camera_obstacles.launch.py",
+                [OBSTACLE[role]], required | {OBSTACLE[role]}, **obs_args,
+            )
+            if required <= ready_cameras and required <= self._check_live(required):
                 readiness = self.launch_ready(
                     stage, "depth_obstacle_detector", "dual_camera_obstacles.launch.py",
                     [OBSTACLE[role]], **obs_args,
-                )
-                self._record_spec(
-                    stage, "depth_obstacle_detector", "dual_camera_obstacles.launch.py",
-                    [OBSTACLE[role]], required | {OBSTACLE[role]}, **obs_args,
                 )
                 if readiness:
                     self.dependencies[stage] = required | readiness
@@ -513,12 +578,17 @@ class Startup:
                 else:
                     self.set_state(stage, STATE_FAILED, "initial readiness failed")
             else:
-                self.set_state(stage, STATE_DISABLED, "camera data or calibration missing", retries=0)
-                report("SKIP", f"{role} obstacle detector: camera data or calibration missing.")
+                self.waiting_reconnect[stage] = [f"astra_{role}"]
+                self.set_state(stage, STATE_MISSING, f"astra_{role} missing at startup; waiting reconnect", retries=0)
+                report("WAIT", f"{role} obstacle detector: waiting for astra_{role} reconnect.")
 
         engine = self.workspace / "yolo11n.engine"
         pose_model = self.workspace / "src/HandWaveDetection_Pose/models/rtmpose-s.onnx"
-        if RGB in ready_cameras and self._check_live({RGB}) and engine.is_file():
+        if not engine.is_file():
+            self.set_state("yolo", STATE_DISABLED, "local TensorRT engine missing", retries=0)
+            self.set_state("pose", STATE_DISABLED, "YOLO disabled (engine missing)", retries=0)
+            report("SKIP", "YOLO and RTMPose: local TensorRT engine missing.")
+        else:
             yolo_args = {
                 "enable_cameras": "false",
                 "enable_obstacle_detectors": "false",
@@ -526,45 +596,53 @@ class Startup:
                 "yolo_model": str(engine),
                 "yolo_start_delay": "0.0",
             }
-            tracking = self.launch_ready(
-                "yolo", "robot_bringup", "ai_perception.launch.py", [TRACKING], **yolo_args,
-            )
             self._record_spec(
                 "yolo", "robot_bringup", "ai_perception.launch.py",
                 [TRACKING], {RGB, TRACKING}, **yolo_args,
             )
-            if tracking:
-                self.dependencies["yolo"] = {RGB, TRACKING}
-                self.set_state("yolo", STATE_HEALTHY, "topics live", retries=0)
-                self.healthy_since["yolo"] = time.monotonic()
+            tracking = set()
+            if RGB in ready_cameras and self._check_live({RGB}):
+                tracking = self.launch_ready(
+                    "yolo", "robot_bringup", "ai_perception.launch.py", [TRACKING], **yolo_args,
+                )
+                if tracking:
+                    self.dependencies["yolo"] = {RGB, TRACKING}
+                    self.set_state("yolo", STATE_HEALTHY, "topics live", retries=0)
+                    self.healthy_since["yolo"] = time.monotonic()
+                else:
+                    self.set_state("yolo", STATE_FAILED, "initial readiness failed")
             else:
-                self.set_state("yolo", STATE_FAILED, "initial readiness failed")
-            if tracking and self._check_live({RGB, TRACKING}) == {RGB, TRACKING} and pose_model.is_file():
+                self.waiting_reconnect["yolo"] = ["ai_rgb"]
+                self.set_state("yolo", STATE_MISSING, "ai_rgb missing at startup; waiting reconnect", retries=0)
+                report("WAIT", "YOLO: waiting for ai_rgb reconnect.")
+
+            if not pose_model.is_file():
+                self.set_state("pose", STATE_DISABLED, "local RTMPose model missing", retries=0)
+                report("SKIP", "RTMPose: local model missing.")
+            else:
                 pose_args = {
                     "device": "cpu",
                     "rtmpose_model": str(pose_model),
                     "detector_model": str(engine),
                 }
-                pose = self.launch_ready(
-                    "pose", "hand_wave_detection", "hand_wave_detection.launch.py", [POSE], **pose_args,
-                )
                 self._record_spec(
                     "pose", "hand_wave_detection", "hand_wave_detection.launch.py",
                     [POSE], {RGB, TRACKING, POSE}, **pose_args,
                 )
-                if pose:
-                    self.dependencies["pose"] = {RGB, TRACKING, POSE}
-                    self.set_state("pose", STATE_HEALTHY, "topics live", retries=0)
-                    self.healthy_since["pose"] = time.monotonic()
+                if tracking and self._check_live({RGB, TRACKING}) == {RGB, TRACKING}:
+                    pose = self.launch_ready(
+                        "pose", "hand_wave_detection", "hand_wave_detection.launch.py", [POSE], **pose_args,
+                    )
+                    if pose:
+                        self.dependencies["pose"] = {RGB, TRACKING, POSE}
+                        self.set_state("pose", STATE_HEALTHY, "topics live", retries=0)
+                        self.healthy_since["pose"] = time.monotonic()
+                    else:
+                        self.set_state("pose", STATE_FAILED, "initial readiness failed")
                 else:
-                    self.set_state("pose", STATE_FAILED, "initial readiness failed")
-            else:
-                self.set_state("pose", STATE_DISABLED, "verified tracking or local model missing", retries=0)
-                report("SKIP", "RTMPose: verified tracking or local model missing.")
-        else:
-            self.set_state("yolo", STATE_DISABLED, "verified RGB data or local TensorRT engine missing", retries=0)
-            self.set_state("pose", STATE_DISABLED, "YOLO disabled", retries=0)
-            report("SKIP", "YOLO and RTMPose: verified RGB data or local TensorRT engine missing.")
+                    self.waiting_reconnect["pose"] = ["ai_rgb"]
+                    self.set_state("pose", STATE_MISSING, "ai_rgb/yolo missing at startup; waiting reconnect", retries=0)
+                    report("WAIT", "RTMPose: waiting for ai_rgb/yolo reconnect.")
 
         backend_ready = self.launch_ready(
             "backend", "robot_bringup", "backend.launch.py", [STATUS],
@@ -720,14 +798,30 @@ class Startup:
             now = time.monotonic()
             if self.diagnostics is not None:
                 self.diagnostics.poll()
+                self._check_late_discovery()
                 for stage in list(self.waiting_reconnect):
                     if self._upstream_pending(stage):
                         continue
                     phys_ok, _ = self.diagnostics.is_stage_physically_ready(
                         stage, self._required_devices_for_stage(stage),
                     )
+                    if stage == "cameras" and not self._required_devices_for_stage("cameras"):
+                        # 0/3 cameras at cold boot: wait until at least one camera returns.
+                        devs, _ = self.diagnostics.snapshot()
+                        phys_ok = any(
+                            devs.get(f"astra_{r}", {}).get("physical_status") == "CONNECTED"
+                            for r in CAMERA_ROLES
+                        )
                     if phys_ok:
                         self.waiting_reconnect.pop(stage, None)
+                        if stage == "lidar":
+                            devs, _ = self.diagnostics.snapshot()
+                            new_port = devs.get("lidar", {}).get("device_path")
+                            if new_port and stage in self.specs:
+                                self.specs[stage]["arguments"]["lidar_port"] = new_port
+                        elif stage == "cameras" and not self._required_devices_for_stage("cameras"):
+                            self._check_late_discovery()
+                            continue
                         entry = self.module_status.get(stage)
                         retries = (entry["retries"] if entry else 0) + 1
                         if retries > self.max_retries:

@@ -1,6 +1,6 @@
 # SOUTA deployment acceptance
 
-- Current milestone: M4.1B + M4.2B Hardware Diagnostics & Connection-Aware Recovery (motor-locked, Option A keeping `three_astra.launch.py`). Branch `feature/system-packaging`, baseline `7b8556b`. PC & Orin unit/UI/systemd tests and live Orin diagnostics/recovery PASS; 10-minute soak, physical USB unplug/replug, and reboot test remain PENDING. Full Hoverboard motion/Nav2 and manual IMU calibration remain PENDING.
+- Current milestone: M4.1B + M4.2B + Cold Boot USB Recovery (motor-locked, Option A keeping `three_astra.launch.py`). Branch `feature/system-packaging`, baseline `a5c4c9a`. Regression tests and 10-minute Orin soak test PASS; physical USB unplug/replug, hub PPPS live verification, reboot test, Hoverboard/Nav2, and manual IMU calibration remain PENDING.
 - Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
@@ -139,4 +139,23 @@ and `/tmp/souta-phase2-orin-integrity.log`.
   - Supervisor overhead (56s sample during bring-up): `robot_startup.py` RSS `74.9 MB` (`0.9%` RAM), CPU `28.9%` (includes ROS image/depth readiness callbacks).
 - **PASS giả lập (`deploy/tests/test_device_diagnostics.py`):** USB disconnect/reconnect with changed `devpath`, wrong serial `IDENTITY_MISMATCH`, multi-USB simultaneous drop warning (explicitly noting current is unmeasured), `dmesg` permission denied `WARN`, connection-aware wait-reconnect without burning retries.
 - **WARN:** Non-root `dmesg` reports `Không có quyền đọc kernel log (dmesg)` (graceful, does not block operation); `audio_mic` capture currently held by another process (`WAITING`).
-- **PENDING:** 10-minute continuous soak test with steady-state CPU/RAM profiling, physical USB unplug/replug test (requires user hands-on confirmation), Orin reboot test, and Hoverboard/Nav2/manual IMU calibration.
+- **PENDING:** Physical USB unplug/replug test (requires user hands-on confirmation), Orin reboot test, live PPPS VBUS measurement, and Hoverboard/Nav2/manual IMU calibration.
+
+## Cold Boot USB Recovery & 10-minute Orin soak test
+
+- **Cold Boot USB Recovery (`deploy/robot_startup.py`, `src/robot_ui/.../startup_health.py`, `theme.py`):**
+  - Added explicit `STATE_MISSING` distinguishing expected hardware absent at cold boot (`lidar`, 0/3 or 2/3 `cameras`, `{role}-obstacles` when YAML exists, `yolo`/`pose` when models exist) from intentionally `DISABLED` (`--headless`, IMU without `--enable-imu`, missing config/model, Hoverboard motor-locked).
+  - Added `_check_late_discovery()`: records specs and keeps missing stages in `waiting_reconnect`; updates `lidar_port` or expands `camera_args` (`enable_<role>=true` / `enable_ai_rgb=true` + topics) when missing hardware arrives late, then restores dependents in topological order.
+- **USB topology & PPPS audit (read-only on Orin, `/usr/sbin/uhubctl` present):**
+  - Hub `1-1` (`05e3:0608`, external 3-Astra hub): `0x00e0` **Ganged** — CANNOT cut per-port VBUS.
+  - Hub `1-2.1` (`214b:7250`): `0x00e0` **Ganged** — CANNOT cut per-port VBUS.
+  - Hub `1-2` (`0bda:5489`, Touch/LiDAR/Hoverboard): descriptor declares `0x00a9` (`ppps`); **unverified** whether physical VBUS actually cuts (no power-cycle performed).
+  - Internal camera hubs `1-1.1`, `1-1.2`, `1-1.3` (`05e3:0608`): descriptor declares `0x00ed` (`ppps`); **unverified** in hardware.
+  - Empty USB 3.0 hub `2-1` (`0bda:0489`): descriptor declares `0x0009` (`ppps`); **unverified**.
+- **AI RGB throttle fix (`src/mo_hinh/scripts/resilient_camera_node.py`):** Only enables software frame throttling when `actual_fps > target_fps * 1.2` (avoids dropping jittered 15 fps frames).
+- **PASS thực tế:**
+  - PC & Orin: `deploy/tests` **29/29 PASS** (includes cold-boot missing LiDAR & 2/3 Astra late discovery), `test_systemd.sh` PASS, `robot_ui` pytest **24/24 PASS**, `colcon build mo_hinh` PASS (`0.62s` PC / `0.44s` Orin).
+  - **10-minute Orin soak (`/tmp/souta-m4-coldboot-soak.log`, `session-b0myaxb3`, `MainPID=11218`, `10m56s`):** All 9 modules stayed `HEALTHY`, `retries=0`, `disconnect_count=0`; `DMESG_USB=NO_USB_ERRORS`; `stop` returned `inactive`, `enabled=disabled`, `LINGERING=NONE`.
+  - Steady rates during soak: `bno055` `49.1–50.3 Hz`, `lidar` `7.65–7.74 Hz`, `astra_front` `27.52–32.00 Hz`, `astra_rear` `26.90–31.56 Hz`, `astra_ai` `19.05–31.47 Hz`, `ai_rgb` `6.98–8.97 Hz`.
+  - Overhead: `robot_startup.py` RSS `73.5 MB` (`0.9%` RAM, flat `+56 KB` over 5 min), CPU `40.5–41.0%`; system RAM `4057–4102 MB` used (`~3.2 GiB` available).
+- **PASS giả lập:** Cold-boot missing LiDAR late discovery + port update; 2/3 Astra cold boot late discovery of 3rd camera updating `enable_rear=true` and topics.
