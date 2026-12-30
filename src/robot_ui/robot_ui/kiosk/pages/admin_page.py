@@ -23,6 +23,8 @@ class AdminPinDialog(QDialog):
         self.expected = expected
         self.attempts = 0
         self.setWindowTitle("Đăng nhập quản trị")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setModal(True)
         self.setMinimumWidth(340)
         self.setObjectName("adminPinDialog")
         root = QVBoxLayout(self)
@@ -101,6 +103,16 @@ class AdminPinDialog(QDialog):
                 self.error.setText("Đã nhập sai 5 lần; đóng hộp thoại để thử lại.")
                 self.entry.setEnabled(False)
                 self.confirm.setEnabled(False)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None and parent.window() is not None:
+            geo = parent.window().geometry()
+            self.move(
+                geo.x() + max(0, (geo.width() - self.width()) // 2),
+                geo.y() + max(0, (geo.height() - self.height()) // 2),
+            )
 
 
 class AdminPage(QWidget):

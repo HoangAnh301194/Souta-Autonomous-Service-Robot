@@ -321,8 +321,9 @@ class DangerousActionDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
         self.setModal(True)
-        self.setFixedSize(380, 200)
+        self.setFixedSize(420, 220)
         self.setStyleSheet(f"""
             QDialog {{
                 background-color: {KioskTheme.COLOR_BG};
@@ -362,3 +363,13 @@ class DangerousActionDialog(QDialog):
         btn_row.addWidget(btn_cancel)
         btn_row.addWidget(btn_confirm)
         layout.addLayout(btn_row)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        parent = self.parentWidget()
+        if parent is not None and parent.window() is not None:
+            geo = parent.window().geometry()
+            self.move(
+                geo.x() + max(0, (geo.width() - self.width()) // 2),
+                geo.y() + max(0, (geo.height() - self.height()) // 2),
+            )
