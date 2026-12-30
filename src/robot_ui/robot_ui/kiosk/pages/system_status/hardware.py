@@ -36,6 +36,7 @@ from robot_ui.kiosk.pages.system_status.contracts import (
     HostTelemetrySnapshot,
     PowerWaterSnapshot,
 )
+from robot_ui.kiosk.pages.system_status.peripheral_panel import PeripheralDiagnosticsPanel
 from robot_ui.kiosk.pages.system_status.theme import KioskTheme
 
 
@@ -236,6 +237,17 @@ class HardwareDetailScreen(QWidget):
         n_grid.addWidget(self.card_stt, 0, 3)
         n_layout.addLayout(n_grid)
         c_layout.addWidget(card_net)
+
+        # D. NGOẠI VI PHẦN CỨNG (M4.1B / M4.2B)
+        self.peripheral_panel = PeripheralDiagnosticsPanel(
+            title="NGOẠI VI PHẦN CỨNG (3 TẦNG: PHYSICAL / DRIVER / ROS)",
+            accent="#22C55E",
+            show_warnings=True,
+            show_rescan=False,
+            only_issues=False,
+            parent=container,
+        )
+        c_layout.addWidget(self.peripheral_panel)
         c_layout.addStretch(1)
 
         scroll.setWidget(container)

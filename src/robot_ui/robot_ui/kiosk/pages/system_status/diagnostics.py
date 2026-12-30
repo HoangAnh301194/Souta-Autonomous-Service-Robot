@@ -40,6 +40,7 @@ from robot_ui.kiosk.pages.system_status.contracts import (
     PowerWaterSnapshot,
     SystemTelemetrySnapshot,
 )
+from robot_ui.kiosk.pages.system_status.peripheral_panel import PeripheralDiagnosticsPanel
 from robot_ui.kiosk.pages.system_status.theme import KioskTheme
 
 
@@ -97,6 +98,17 @@ class DiagnosticsDetailScreen(QWidget):
         c_layout = QVBoxLayout(container)
         c_layout.setContentsMargins(0, 0, 4, 0)
         c_layout.setSpacing(12)
+
+        # A0. CHẨN ĐOÁN NGOẠI VI & QUÉT LẠI (M4.1B / M4.2B)
+        self.peripheral_panel = PeripheralDiagnosticsPanel(
+            title="CHẨN ĐOÁN NGOẠI VI & CHI TIẾT LỖI (M4.1B / M4.2B)",
+            accent=KioskTheme.COLOR_WARNING,
+            show_warnings=True,
+            show_rescan=True,
+            only_issues=True,
+            parent=container,
+        )
+        c_layout.addWidget(self.peripheral_panel)
 
         # A. BẢNG TỰ CHẨN ĐOÁN 1-CHẠM PRE-FLIGHT
         card_pre, pre_layout = create_section_card("BẢNG TỰ CHẨN ĐOÁN 1-CHẠM (PRE-FLIGHT DIAGNOSTIC)", KioskTheme.COLOR_ACCENT)

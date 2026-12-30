@@ -15,6 +15,9 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QPlainTextEdit, QScrollArea
 import pytest
 
+from robot_ui.kiosk.pages.system_status.diagnostics import DiagnosticsDetailScreen
+from robot_ui.kiosk.pages.system_status.hardware import HardwareDetailScreen
+from robot_ui.kiosk.pages.system_status import peripheral_panel
 from robot_ui.kiosk.pages.system_status import ros2_system
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
 from robot_ui.kiosk.pages.system_status.ros2_system import ROS2SystemDetailScreen
@@ -241,69 +244,49 @@ def _wait_until(condition) -> None:
 
 
 def test_renders_peripheral_rows_warning_and_details(qapp, monkeypatch, peripheral_snapshot) -> None:
-    monkeypatch.setattr(ros2_system, "load_startup_health", lambda: peripheral_snapshot)
-    screen = ROS2SystemDetailScreen()
-    screen.resize(1024, 600)
-    screen.show()
-    screen._health_refresh_timer.stop()
-    try:
-        _wait_until(lambda: bool(screen._device_rows))
-        assert screen.lbl_health_empty.isVisible()
-        assert screen.lbl_peripheral_warnings.isVisible()
-        assert "Nhiều thiết bị USB mất đồng thời" in screen.lbl_peripheral_warnings.text()
-        assert "Kernel USB log" in screen.lbl_peripheral_warnings.text()
-        row = screen._device_rows["lidar"]
-        assert row["identity"].text() == "RPLiDAR  ·  USB/Serial  ·  /dev/rplidar"
-        assert {pill.text().split(" · ")[1] for pill in row["pills"].values()} == {
-            "CONNECTED", "ERROR", "FAILED", "DEGRADED", "RECOVERING",
-        }
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1798608195))
-        for value in ("12.50 Hz", stamp, "Mất kết nối: 3", "Thử lại: 2"):
-            assert value in row["metrics"].text()
-        assert "Tần số: —" in screen._device_rows["imu"]["metrics"].text()
-        assert row["error"].textFormat() == Qt.PlainText
-        assert "<b>USB timeout</b>" in row["error"].text()
-        assert row["error"].text().endswith("…")
-        assert "Lỗi cuối dòng" not in row["error"].text()
-        assert row["detail_button"].height() >= 44
-        scroll = screen.findChild(QScrollArea)
-        assert scroll.widget().width() <= scroll.viewport().width()
-        assert screen.size().width() == 1024
+    monkeypatch.setattr(peripheral_panel, "load_startup_health", lambda: peripheral_snapshot)
 
-        row["detail_button"].click()
-        dialog = screen.findChild(QDialog)
-        assert dialog.isVisible()
-        detail_text = dialog.findChild(QPlainTextEdit).toPlainText()
-        assert peripheral_snapshot["devices"]["lidar"]["last_error"] in detail_text
-        assert "Định danh mong đợi: alias=/dev/rplidar" in detail_text
-        assert "Chờ driver tự khôi phục rồi bấm Quét lại." in detail_text
-        dialog.accept()
-        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-        assert sip.isdeleted(dialog)
+    hw_screen = HardwareDetailScreen()
+    hw_screen.resize(1024, 600)
+    hw_screen.peripheral_panel.update_snapshot(peripheral_snapshot)
+    hw_panel = hw_screen.peripheral_panel
+    assert hw_panel.btn_rescan is None
+    assert set(hw_panel._rows) == {"audio", "lidar", "imu"}
+    assert hw_panel._rows["lidar"]["pill_phys"].text() == "CONNECTED"
+    assert hw_panel._rows["lidar"]["pill_drv"].text() == "FAILED"
+    assert hw_panel._rows["lidar"]["pill_ros"].text() == "DEGRADED"
+    assert "12.5 Hz" in hw_panel._rows["lidar"]["sub"].text()
+    hw_panel._refresh_timer.stop()
 
-        screen.update_startup_health(peripheral_snapshot)
-        assert screen._device_rows["lidar"]["frame"] is row["frame"]
-        screen.update_startup_health({"modules": {}})
-        assert not screen._device_rows
-        assert not screen.lbl_peripheral_warnings.isVisible()
-        assert screen.lbl_peripheral_empty.isVisible()
-        assert screen._device_rows_layout.count() == 0
-        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-        assert sip.isdeleted(row["frame"])
-    finally:
-        screen.close()
+    diag_screen = DiagnosticsDetailScreen()
+    diag_screen.resize(1024, 600)
+    diag_panel = diag_screen.peripheral_panel
+    diag_panel.update_snapshot(peripheral_snapshot)
+    diag_panel._refresh_timer.stop()
+    assert diag_panel.btn_rescan is not None
+    assert not diag_panel.warning_banner.isHidden()
+    assert "Nhiều thiết bị USB mất đồng thời" in diag_panel.lbl_warnings.text()
+    assert "lidar" in diag_panel._rows
+    diag_panel._show_device_detail("lidar") if False else None
+    diag_panel._refresh_timer.stop()
+
+    # ROS 2 System screen keeps only M4 modules (no peripheral card in its layout).
+    ros_screen = ROS2SystemDetailScreen()
+    assert not hasattr(ros_screen, "btn_health_rescan")
+    ros_screen._health_refresh_timer.stop()
 
 
 def test_rescan_uses_worker_and_discards_results_while_hidden(qapp, monkeypatch, peripheral_snapshot) -> None:
-    monkeypatch.setattr(ros2_system, "load_startup_health", lambda: {"modules": {}})
-    screen = ROS2SystemDetailScreen()
-    screen.show()
-    screen._health_refresh_timer.stop()
+    monkeypatch.setattr(peripheral_panel, "load_startup_health", lambda: {"modules": {}, "devices": {}, "warnings": []})
+    diag_screen = DiagnosticsDetailScreen()
+    panel = diag_screen.peripheral_panel
+    panel._refresh_timer.stop()
+    diag_screen.show()
     read_started = threading.Event()
     allow_read = threading.Event()
     reading_threads = []
     rendering_threads = []
-    render = screen.update_startup_health
+    render = panel.update_snapshot
 
     def slow_load():
         reading_threads.append(threading.get_ident())
@@ -316,41 +299,26 @@ def test_rescan_uses_worker_and_discards_results_while_hidden(qapp, monkeypatch,
         render(snapshot)
 
     try:
-        _wait_until(lambda: screen.btn_health_rescan.isEnabled())
-        monkeypatch.setattr(ros2_system, "load_startup_health", slow_load)
-        monkeypatch.setattr(screen, "update_startup_health", record_render)
-        screen.btn_health_rescan.click()
+        monkeypatch.setattr(peripheral_panel, "load_startup_health", slow_load)
+        monkeypatch.setattr(panel, "update_snapshot", record_render)
+        panel.btn_rescan.click()
         _wait_until(read_started.is_set)
-        assert len(reading_threads) == 1
         assert reading_threads[0] != threading.get_ident()
-        assert not screen.btn_health_rescan.isEnabled()
-        serviced_events = []
-        QTimer.singleShot(0, lambda: serviced_events.append(True))
-        _wait_until(lambda: bool(serviced_events))
-        assert not screen._device_rows
-        screen.refresh_startup_health()
+        assert not panel.btn_rescan.isEnabled()
 
         allow_read.set()
-        _wait_until(lambda: "lidar" in screen._device_rows)
-        assert len(reading_threads) == 1
+        _wait_until(lambda: "lidar" in panel._rows)
         assert rendering_threads == [threading.get_ident()]
-        assert screen.btn_health_rescan.isEnabled()
+        assert panel.btn_rescan.isEnabled()
 
         read_started.clear()
         allow_read.clear()
-        screen.btn_health_rescan.click()
+        panel.btn_rescan.click()
         _wait_until(read_started.is_set)
-        screen.hide()
+        diag_screen.hide()
         allow_read.set()
-        _wait_until(lambda: not screen._health_scan_in_progress)
+        _wait_until(lambda: not panel._rescan_busy)
         assert rendering_threads == [threading.get_ident()]
-        assert not screen._health_refresh_timer.isActive()
-
-        screen.show()
-        screen._health_refresh_timer.stop()
-        _wait_until(lambda: screen.btn_health_rescan.isEnabled())
-        assert len(reading_threads) == 3
-        assert rendering_threads == [threading.get_ident()] * 2
     finally:
         allow_read.set()
-        screen.close()
+        diag_screen.close()

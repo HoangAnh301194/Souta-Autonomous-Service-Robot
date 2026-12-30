@@ -247,8 +247,6 @@ class ROS2SystemDetailScreen(QWidget):
         health_layout.addWidget(self.lbl_health_empty)
         c_layout.addWidget(card_health)
 
-        c_layout.addWidget(self._create_peripheral_card())
-
         # B. NHẬT KÝ TIẾN TRÌNH LAYER (LIVE LOG CONSOLE)
         card_log, log_layout = create_section_card("NHẬT KÝ TIẾN TRÌNH LAYER (LIVE LOG CONSOLE)", "#10B981")
 
@@ -755,7 +753,6 @@ class ROS2SystemDetailScreen(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self.btn_health_rescan.setEnabled(not self._health_scan_in_progress)
         self.refresh_startup_health()
         self._health_refresh_timer.start()
 
@@ -768,7 +765,6 @@ class ROS2SystemDetailScreen(QWidget):
         if not self.isVisible() or self._health_scan_in_progress:
             return
         self._health_scan_in_progress = True
-        self.btn_health_rescan.setEnabled(False)
         screen_ref = weakref.ref(self)
 
         def read_snapshot() -> None:
@@ -795,11 +791,10 @@ class ROS2SystemDetailScreen(QWidget):
     def _apply_startup_health(self, snapshot: dict[str, Any]) -> None:
         self._health_scan_in_progress = False
         if self.isVisible():
-            self.btn_health_rescan.setEnabled(True)
             self.update_startup_health(snapshot)
 
     def update_startup_health(self, snapshot: dict[str, Any]) -> None:
-        """Render module health and peripheral diagnostics from a snapshot."""
+        """Render M4 module health (peripherals live on Hardware and Diagnostics)."""
         if not isinstance(snapshot, dict):
             snapshot = {}
         modules = snapshot.get("modules")
@@ -825,7 +820,6 @@ class ROS2SystemDetailScreen(QWidget):
         else:
             self.lbl_health_meta.setText("Chưa phát hiện health.json từ phiên robot_startup.py")
 
-        self._update_peripherals(snapshot.get("devices", {}), snapshot.get("warnings", []), active)
         self.lbl_health_empty.setVisible(not modules)
         for stage in list(self._health_rows):
             if stage not in modules:
