@@ -1,6 +1,6 @@
 # SOUTA deployment acceptance
 
-- Current milestone: M3 Orin peripheral acceptance. Branch `feature/system-packaging`, tested baseline `584bcdc`. Sensor/perception/backend/kiosk and IMU startup PASS with base controller locked. Full Hoverboard motion/Nav2 and manual IMU calibration PENDING.
+- Current milestone: M4.1–M4.3 Health Monitoring, Auto Recovery & Systemd (motor-locked). Branch `feature/system-packaging`, baseline `dd3c934`. PC & Orin unit/systemd tests and live Orin fault injection PASS; `souta-robot.service` installed `disabled` (reboot test pending explicit user confirmation). Full Hoverboard motion/Nav2 and manual IMU calibration remain PENDING.
 - Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
@@ -111,3 +111,18 @@ and `/tmp/souta-phase2-orin-integrity.log`.
 - PENDING: Hoverboard controller and Nav2 motor test; no motor command was sent.
 - Fixes from logs: run BNO055 via `ros2 run`; handle ROS external shutdown in BNO055 and hand-wave nodes; use continuous `/pose/wave_detected` for RTMPose readiness.
 - Evidence and reproduction: [`M3_STARTUP.md`](M3_STARTUP.md); final telemetry `/tmp/souta-m3-soak-final-telemetry.log`.
+
+## M4.1–M4.3 acceptance status (motor-locked)
+
+- **M4.1 — Health Monitoring (`deploy/robot_startup.py`):** PASS. Reuses `robot_startup.py` readiness/supervisor (keeps `robot_system_monitor` focused on `/robot_status` without process control). Tracks `HEALTHY`, `DEGRADED`, `RECOVERING`, `FAILED`, `DISABLED` per stage and writes atomic `health.json`. Skipped/disabled modules report `DISABLED`; `EVENT_TOPICS` exemption prevents false stale faults on irregular event topics; clean kiosk exit (`0`) transitions to `DISABLED`.
+- **M4.2 — Auto Recovery (`deploy/robot_startup.py`):** PASS. Restarts only the failed module and affected dependents (topological restore `cameras` → `yolo` → `pose`), waits for `--recovery-cooldown` (default `2.0s`), resets cached readiness timestamps before restart (`Readiness.reset()`), retries up to `--max-retries` (default `3`), resets retries after stability window, and isolates exhausted modules as `FAILED` while keeping unrelated stages alive. No global USB reset or motor enablement.
+- **M4.3 — Systemd (`deploy/systemd/`):** PASS (reboot pending confirmation). Added `souta-robot.service`, `start-guarded.sh`, `install_service.sh`, `test_systemd.sh`, and [`M4_SYSTEMD.md`](M4_SYSTEMD.md). Reuses `.deploy/deploy.lock` and `.deploy/state.env` (`LAST_BUILD_STATUS`), checks ROS underlay/overlay, loads GNOME/GDM session env via `systemctl --user show-environment` for PyQt5, enforces single session (`start.lock` + launcher lock), uses `KillMode=control-group` / `TimeoutStopSec=25` / `SIGTERM`, and stays `disabled` unless `--enable` is passed.
+- **Cross-review (Antigravity + Codex CLI):** Fixed 3 critical issues found in review (`supervise()` stale snapshot double-scheduling, `Readiness.reset()` old-timestamp pass, suspended dependent stranding) plus clean kiosk exit, `health.json` retry updates, and `"$@"` forwarding in `start-guarded.sh`.
+- **Verification:**
+  - PC: `py_compile` PASS, `test_robot_startup.py` **22/22 PASS**, `test_systemd.sh` PASS (`systemd-analyze verify` PASS), `shellcheck` PASS.
+  - Orin (`orin@192.168.100.107`, `~/souta-parent-accept.x60eB1`, `~/ros2_ws` untouched): `test_robot_startup.py` **22/22 PASS**, `test_systemd.sh` PASS, `souta-robot.service` installed **`disabled`**.
+  - Live service: duplicate `start` kept `MainPID=5585`; all 9 stages reached `HEALTHY`; `LOCKED` kept Hoverboard/base controller/mission offline.
+  - Live sensor fault injection (`kill -9 bnoneko` PID `6451`): `imu: HEALTHY -> RECOVERING [retries=1/3] -> HEALTHY` (PID `6908`), later reset to `0/3` (`stable`); `sllidar_node` (`6372`), `yolo_node` (`6706`), `system_monitor_node` (`6843`) untouched.
+  - Live AI fault injection (`kill -9 yolo_node` PID `6706`): detected stale `/yolo/tracking`, stopped `pose` + `yolo`, `yolo: HEALTHY -> RECOVERING [retries=1/3] -> HEALTHY` (PID `6974`), `pose: HEALTHY -> DEGRADED -> RECOVERING -> HEALTHY` (PID `7041`); `sllidar_node` (`6372`), `system_monitor_node` (`6843`), `bnoneko` (`6908`) untouched.
+  - Lifecycle: `restart` moved `MainPID 5585 -> 7126` (`active`); `stop` returned `inactive`, `enabled=disabled`, lingering processes `NONE`.
+- **Pending:** Orin reboot test (requires explicit user confirmation before rebooting) and enabling autostart only after acceptance.

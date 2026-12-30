@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import json
 import math
 import os
 from pathlib import Path
@@ -21,6 +22,22 @@ TRACKING = "/yolo/tracking"
 POSE = "/pose/wave_detected"
 STATUS = "/robot_status"
 IMU = "/imu/data"
+
+# Event topics publish irregularly and must not be flagged stale by silence.
+EVENT_TOPICS = frozenset()
+
+# Module health states (M4.1).
+STATE_HEALTHY = "HEALTHY"
+STATE_DEGRADED = "DEGRADED"
+STATE_RECOVERING = "RECOVERING"
+STATE_FAILED = "FAILED"
+STATE_DISABLED = "DISABLED"
+
+# Ordered downstream dependents restarted when an upstream stage recovers (M4.2).
+STAGE_DEPENDENTS = {
+    "cameras": ("front-obstacles", "rear-obstacles", "yolo", "pose"),
+    "yolo": ("pose",),
+}
 
 # Hardware and application nodes which must not be duplicated by this session.
 OWNED_NODE_NAMES = {
@@ -127,9 +144,16 @@ class Readiness:
     def tick(self):
         self.spin(self.node, timeout_sec=0.15)
 
-    def live(self, topics, max_age=3.0):
+    def reset(self, topics):
+        for topic in topics:
+            self.received.pop(topic, None)
+
+    def live(self, topics, max_age=3.0, event_topics=EVENT_TOPICS):
         now = time.monotonic()
-        return {topic for topic in topics if now - self.received.get(topic, -float("inf")) <= max_age}
+        return {
+            topic for topic in topics
+            if topic in event_topics or now - self.received.get(topic, -float("inf")) <= max_age
+        }
 
     def conflicts(self):
         deadline = time.monotonic() + 1.5
@@ -155,9 +179,102 @@ class Startup:
         self.args = args
         self.children = {}
         self.stop_file = logs / "stop"
+        self.health_file = logs / "health.json"
         self.stopping = False
         self.dependencies = {}
+        self.specs = {}
         self.serial_ports = {}
+        self.module_status = {}
+        self.event_topics = set(EVENT_TOPICS)
+        self.recovery_queue = {}
+        self.suspended_dependents = {}
+        self.max_retries = max(0, int(getattr(args, "max_retries", 3)))
+        self.recovery_cooldown = max(0.0, float(getattr(args, "recovery_cooldown", 2.0)))
+        self.retry_reset_after = max(self.recovery_cooldown * 3.0, 10.0)
+        self.topic_owners = {}
+        self.healthy_since = {}
+
+    def set_state(self, stage, state, reason="", retries=None):
+        entry = self.module_status.get(stage)
+        now = time.monotonic()
+        if retries is None:
+            retries = entry["retries"] if entry else 0
+        changed = (
+            entry is None
+            or entry["state"] != state
+            or entry["reason"] != reason
+            or entry["retries"] != retries
+        )
+        self.module_status[stage] = {
+            "state": state,
+            "reason": reason,
+            "retries": retries,
+            "last_change": now if changed else entry["last_change"],
+        }
+        if changed:
+            previous = entry["state"] if entry else "NEW"
+            suffix = f" ({reason})" if reason else ""
+            report("STATE", f"{stage}: {previous} -> {state} [retries={retries}/{self.max_retries}]{suffix}")
+            self._write_health()
+
+    def _write_health(self):
+        if not self.logs.is_dir():
+            return
+        payload = {
+            "updated_at": time.time(),
+            "modules": {
+                stage: {
+                    "state": info["state"],
+                    "reason": info["reason"],
+                    "retries": info["retries"],
+                }
+                for stage, info in self.module_status.items()
+            },
+        }
+        tmp = self.health_file.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            os.replace(tmp, self.health_file)
+        except OSError as exc:
+            report("WARN", f"Could not write health snapshot: {exc}")
+
+    def health_summary(self):
+        return {stage: dict(info) for stage, info in self.module_status.items()}
+
+    def _check_live(self, topics):
+        checked = set(topics) - self.event_topics
+        if not checked:
+            return set(topics)
+        try:
+            live = self.readiness.live(checked)
+        except TypeError:
+            live = self.readiness.live(checked)
+        return live | (set(topics) & self.event_topics)
+
+    def _record_spec(self, stage, package, filename, topics, required, *, executable=False, **arguments):
+        outputs = set(topics)
+        self.specs[stage] = {
+            "package": package,
+            "filename": filename,
+            "topics": list(topics),
+            "outputs": outputs,
+            "required": set(required),
+            "executable": executable,
+            "arguments": dict(arguments),
+        }
+        for topic in outputs:
+            self.topic_owners[topic] = stage
+
+    def _dependents_of(self, stage):
+        return [dep for dep in STAGE_DEPENDENTS.get(stage, ()) if dep in self.specs]
+
+    def _fault_owner(self, stage, missing_topics):
+        # Prefer recovering the upstream publisher stage over flapping its dependents.
+        for topic in sorted(missing_topics):
+            owner = self.topic_owners.get(topic)
+            if owner and owner != stage and owner in self.specs:
+                return owner
+        return stage
 
     def requested_stop(self, *_):
         self.stopping = True
@@ -199,6 +316,8 @@ class Startup:
 
     def launch_ready(self, stage, package, filename, topics, *, executable=False, **arguments):
         self.readiness.watch(topics)
+        if hasattr(self.readiness, "reset"):
+            self.readiness.reset(topics)
         process = (self.launch_executable(stage, package, filename) if executable
                    else self.launch(stage, package, filename, **arguments))
         if process is None:
@@ -225,8 +344,15 @@ class Startup:
             "SOUTA_STARTUP_LIDAR_PORT": lidar["path"] if lidar else "",
         }
         if not self.args.headless and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-            self.launch("kiosk", "robot_ui", "kiosk.launch.py", auto_start_9router="false")
+            process = self.launch("kiosk", "robot_ui", "kiosk.launch.py", auto_start_9router="false")
+            self._record_spec("kiosk", "robot_ui", "kiosk.launch.py", [], set(), auto_start_9router="false")
+            if process is not None:
+                self.set_state("kiosk", STATE_HEALTHY, "process started", retries=0)
+                self.healthy_since["kiosk"] = time.monotonic()
+            else:
+                self.set_state("kiosk", STATE_FAILED, "failed to start")
         else:
+            self.set_state("kiosk", STATE_DISABLED, "headless or display unavailable", retries=0)
             report("SKIP", "Kiosk: headless or display unavailable.")
 
         if lidar:
@@ -235,18 +361,34 @@ class Startup:
                 sensor_only="true", enable_imu="false", enable_lidar="true",
                 lidar_port=lidar["path"], rf2o_odom_topic="/odom",
             )
+            self._record_spec(
+                "lidar", "layer1_bringup", "layer1.launch.py", ["/scan", "/odom"], {"/scan", "/odom"},
+                sensor_only="true", enable_imu="false", enable_lidar="true",
+                lidar_port=lidar["path"], rf2o_odom_topic="/odom",
+            )
             if lidar_ready:
                 self.dependencies["lidar"] = lidar_ready
+                self.set_state("lidar", STATE_HEALTHY, "topics live", retries=0)
+                self.healthy_since["lidar"] = time.monotonic()
+            else:
+                self.set_state("lidar", STATE_FAILED, "initial readiness failed")
         else:
+            self.set_state("lidar", STATE_DISABLED, "no verified LiDAR port", retries=0)
             report("SKIP", "LiDAR and RF2O odometry: no verified LiDAR port.")
 
         if self.args.enable_imu:
             imu_ready = self.launch_ready(
                 "imu", "bno055_imu", "bnoneko", [IMU], executable=True,
             )
+            self._record_spec("imu", "bno055_imu", "bnoneko", [IMU], {IMU}, executable=True)
             if imu_ready:
                 self.dependencies["imu"] = imu_ready
+                self.set_state("imu", STATE_HEALTHY, "topics live", retries=0)
+                self.healthy_since["imu"] = time.monotonic()
+            else:
+                self.set_state("imu", STATE_FAILED, "initial readiness failed")
         else:
+            self.set_state("imu", STATE_DISABLED, "disabled by flag (--enable-imu not passed)", retries=0)
             report("SKIP", "BNO055 IMU: pass --enable-imu to probe I2C and require /imu/data.")
 
         present = cameras.get("present", {})
@@ -259,76 +401,271 @@ class Startup:
             inputs.append(RGB)
         ready_cameras = set()
         if inputs:
-            ready_cameras = self.launch_ready(
-                "cameras", "mo_hinh", "three_astra.launch.py", inputs,
+            camera_args = {
                 **{f"{role}_serial": serial for role, serial in zip(CAMERA_ROLES, self.args.serials)},
                 **{f"enable_{role}": enabled(role in present) for role in CAMERA_ROLES},
-                enable_ai_rgb=enabled(bool(cameras.get("rgb"))), strict_rgb_identity="true",
+                "enable_ai_rgb": enabled(bool(cameras.get("rgb"))),
+                "strict_rgb_identity": "true",
+            }
+            ready_cameras = self.launch_ready(
+                "cameras", "mo_hinh", "three_astra.launch.py", inputs, **camera_args,
             )
+            self._record_spec("cameras", "mo_hinh", "three_astra.launch.py", inputs, inputs, **camera_args)
             if ready_cameras:
                 self.dependencies["cameras"] = ready_cameras
+                state = STATE_HEALTHY if ready_cameras == set(inputs) else STATE_DEGRADED
+                reason = "topics live" if state == STATE_HEALTHY else "partial camera streams live"
+                self.set_state("cameras", state, reason, retries=0)
+                self.healthy_since["cameras"] = time.monotonic()
+            else:
+                self.set_state("cameras", STATE_FAILED, "initial readiness failed")
+        else:
+            self.set_state("cameras", STATE_DISABLED, "no verified cameras present", retries=0)
 
         for role, filename in (("front", "cam_truoc.yaml"), ("rear", "cam_sau.yaml")):
+            stage = f"{role}-obstacles"
             config = self.workspace / "my_map" / filename
             required = {DEPTH[role], CAMERA_INFO[role]}
-            if required <= ready_cameras and required <= self.readiness.live(required) and config.is_file():
+            if required <= ready_cameras and required <= self._check_live(required) and config.is_file():
+                obs_args = {
+                    "enable_front": enabled(role == "front"),
+                    "enable_rear": enabled(role == "rear"),
+                    "enable_debug": "false",
+                    "use_sim_time": "false",
+                    "front_config": str(self.workspace / "my_map" / "cam_truoc.yaml"),
+                    "rear_config": str(self.workspace / "my_map" / "cam_sau.yaml"),
+                }
                 readiness = self.launch_ready(
-                    f"{role}-obstacles", "depth_obstacle_detector", "dual_camera_obstacles.launch.py",
-                    [OBSTACLE[role]], enable_front=enabled(role == "front"),
-                    enable_rear=enabled(role == "rear"), enable_debug="false", use_sim_time="false",
-                    front_config=str(self.workspace / "my_map" / "cam_truoc.yaml"),
-                    rear_config=str(self.workspace / "my_map" / "cam_sau.yaml"),
+                    stage, "depth_obstacle_detector", "dual_camera_obstacles.launch.py",
+                    [OBSTACLE[role]], **obs_args,
+                )
+                self._record_spec(
+                    stage, "depth_obstacle_detector", "dual_camera_obstacles.launch.py",
+                    [OBSTACLE[role]], required | {OBSTACLE[role]}, **obs_args,
                 )
                 if readiness:
-                    self.dependencies[f"{role}-obstacles"] = required | readiness
+                    self.dependencies[stage] = required | readiness
+                    self.set_state(stage, STATE_HEALTHY, "topics live", retries=0)
+                    self.healthy_since[stage] = time.monotonic()
+                else:
+                    self.set_state(stage, STATE_FAILED, "initial readiness failed")
             else:
+                self.set_state(stage, STATE_DISABLED, "camera data or calibration missing", retries=0)
                 report("SKIP", f"{role} obstacle detector: camera data or calibration missing.")
 
         engine = self.workspace / "yolo11n.engine"
         pose_model = self.workspace / "src/HandWaveDetection_Pose/models/rtmpose-s.onnx"
-        if RGB in ready_cameras and self.readiness.live({RGB}) and engine.is_file():
+        if RGB in ready_cameras and self._check_live({RGB}) and engine.is_file():
+            yolo_args = {
+                "enable_cameras": "false",
+                "enable_obstacle_detectors": "false",
+                "enable_pose": "false",
+                "yolo_model": str(engine),
+                "yolo_start_delay": "0.0",
+            }
             tracking = self.launch_ready(
-                "yolo", "robot_bringup", "ai_perception.launch.py", [TRACKING],
-                enable_cameras="false", enable_obstacle_detectors="false",
-                enable_pose="false", yolo_model=str(engine), yolo_start_delay="0.0",
+                "yolo", "robot_bringup", "ai_perception.launch.py", [TRACKING], **yolo_args,
+            )
+            self._record_spec(
+                "yolo", "robot_bringup", "ai_perception.launch.py",
+                [TRACKING], {RGB, TRACKING}, **yolo_args,
             )
             if tracking:
                 self.dependencies["yolo"] = {RGB, TRACKING}
-            if tracking and self.readiness.live({RGB, TRACKING}) == {RGB, TRACKING} and pose_model.is_file():
+                self.set_state("yolo", STATE_HEALTHY, "topics live", retries=0)
+                self.healthy_since["yolo"] = time.monotonic()
+            else:
+                self.set_state("yolo", STATE_FAILED, "initial readiness failed")
+            if tracking and self._check_live({RGB, TRACKING}) == {RGB, TRACKING} and pose_model.is_file():
+                pose_args = {
+                    "device": "cpu",
+                    "rtmpose_model": str(pose_model),
+                    "detector_model": str(engine),
+                }
                 pose = self.launch_ready(
-                    "pose", "hand_wave_detection", "hand_wave_detection.launch.py", [POSE],
-                    device="cpu", rtmpose_model=str(pose_model), detector_model=str(engine),
+                    "pose", "hand_wave_detection", "hand_wave_detection.launch.py", [POSE], **pose_args,
+                )
+                self._record_spec(
+                    "pose", "hand_wave_detection", "hand_wave_detection.launch.py",
+                    [POSE], {RGB, TRACKING, POSE}, **pose_args,
                 )
                 if pose:
                     self.dependencies["pose"] = {RGB, TRACKING, POSE}
+                    self.set_state("pose", STATE_HEALTHY, "topics live", retries=0)
+                    self.healthy_since["pose"] = time.monotonic()
+                else:
+                    self.set_state("pose", STATE_FAILED, "initial readiness failed")
             else:
+                self.set_state("pose", STATE_DISABLED, "verified tracking or local model missing", retries=0)
                 report("SKIP", "RTMPose: verified tracking or local model missing.")
         else:
+            self.set_state("yolo", STATE_DISABLED, "verified RGB data or local TensorRT engine missing", retries=0)
+            self.set_state("pose", STATE_DISABLED, "YOLO disabled", retries=0)
             report("SKIP", "YOLO and RTMPose: verified RGB data or local TensorRT engine missing.")
 
         backend_ready = self.launch_ready(
             "backend", "robot_bringup", "backend.launch.py", [STATUS],
             enable_mission="false",
         )
+        self._record_spec(
+            "backend", "robot_bringup", "backend.launch.py",
+            [STATUS], {STATUS}, enable_mission="false",
+        )
         if backend_ready:
             self.dependencies["backend"] = backend_ready
+            self.set_state("backend", STATE_HEALTHY, "topics live", retries=0)
+            self.healthy_since["backend"] = time.monotonic()
+        else:
+            self.set_state("backend", STATE_FAILED, "initial readiness failed")
         has_drive = "Hoverboard held offline by M3" if esp else "no verified ESP/drive device"
         report("LOCKED", f"Navigation not ready: {has_drive}. Base controller and mission services are offline.")
 
+    def _schedule_recovery(self, stage, reason):
+        # Never retry stages without a recorded spec (e.g. direct unit-test injection).
+        if stage not in self.specs:
+            self.set_state(stage, STATE_FAILED, f"{reason}; no restart spec")
+            if stage in self.children:
+                self.stop(stage)
+            return
+
+        if stage in self.recovery_queue:
+            return
+
+        # Stop affected running dependents first in reverse dependency order.
+        dependents = self._dependents_of(stage)
+        suspended = list(self.suspended_dependents.get(stage, []))
+        for dep in reversed(dependents):
+            was_active = dep in self.children or dep in self.recovery_queue
+            if dep in self.children:
+                self.stop(dep)
+            if was_active and dep not in suspended:
+                suspended.append(dep)
+            self.recovery_queue.pop(dep, None)
+            self.healthy_since.pop(dep, None)
+
+        if stage in self.children:
+            self.stop(stage)
+        self.healthy_since.pop(stage, None)
+
+        entry = self.module_status.get(stage)
+        retries = (entry["retries"] if entry else 0) + 1
+        if retries > self.max_retries:
+            self.recovery_queue.pop(stage, None)
+            self.suspended_dependents.pop(stage, None)
+            self.set_state(stage, STATE_FAILED, f"{reason}; retries exhausted", retries=retries - 1)
+            report("FAIL", f"{stage}: isolated after {self.max_retries} failed recovery attempts.")
+            for dep in suspended:
+                self.set_state(dep, STATE_DEGRADED, f"upstream {stage} failed and isolated")
+            return
+
+        if suspended:
+            self.suspended_dependents[stage] = suspended
+        self.set_state(stage, STATE_RECOVERING, f"{reason}; cooldown {self.recovery_cooldown:.1f}s", retries=retries)
+        for dep in suspended:
+            self.set_state(dep, STATE_DEGRADED, f"waiting for upstream {stage} recovery")
+        self.recovery_queue[stage] = time.monotonic() + self.recovery_cooldown
+
+    def _attempt_recovery(self, stage):
+        spec = self.specs[stage]
+        entry = self.module_status.get(stage)
+        retries = entry["retries"] if entry else 1
+        if spec["topics"]:
+            ready = self.launch_ready(
+                stage, spec["package"], spec["filename"], spec["topics"],
+                executable=spec["executable"], **spec["arguments"],
+            )
+            if ready == set(spec["topics"]):
+                self.dependencies[stage] = spec["required"] | ready
+                self.set_state(stage, STATE_HEALTHY, "recovered", retries=retries)
+                self.healthy_since[stage] = time.monotonic()
+                self._restore_dependents(stage)
+                return
+            if ready:
+                # Partial readiness: keep running as DEGRADED unless retries exhausted.
+                self.dependencies[stage] = spec["required"] | ready
+                self.set_state(stage, STATE_DEGRADED, "partial topics live after recovery", retries=retries)
+                self.healthy_since[stage] = time.monotonic()
+                return
+        else:
+            process = self.launch(stage, spec["package"], spec["filename"], **spec["arguments"])
+            if process is not None and process.poll() is None:
+                self.set_state(stage, STATE_HEALTHY, "process restarted", retries=retries)
+                self.healthy_since[stage] = time.monotonic()
+                return
+
+        if retries >= self.max_retries:
+            self.set_state(stage, STATE_FAILED, "recovery readiness failed; retries exhausted", retries=retries)
+            report("FAIL", f"{stage}: isolated after {self.max_retries} failed recovery attempts.")
+            for dep in self.suspended_dependents.pop(stage, []):
+                self.set_state(dep, STATE_DEGRADED, f"upstream {stage} failed and isolated")
+            return
+        next_retry = retries + 1
+        self.set_state(
+            stage, STATE_RECOVERING,
+            f"recovery readiness failed; cooldown {self.recovery_cooldown:.1f}s",
+            retries=next_retry,
+        )
+        self.recovery_queue[stage] = time.monotonic() + self.recovery_cooldown
+
+    def _restore_dependents(self, stage):
+        suspended = self.suspended_dependents.pop(stage, [])
+        order = {dep: idx for idx, dep in enumerate(STAGE_DEPENDENTS.get(stage, ()))}
+        for dep in sorted(suspended, key=lambda name: order.get(name, len(order))):
+            if dep in self.children or dep not in self.specs or self.should_stop():
+                continue
+            spec = self.specs[dep]
+            inputs_only = spec["required"] - spec["outputs"]
+            if inputs_only and inputs_only != self._check_live(inputs_only):
+                self._schedule_recovery(dep, f"upstream {stage} missing required input")
+                continue
+            self.set_state(dep, STATE_RECOVERING, f"restarting after upstream {stage} recovered")
+            ready = self.launch_ready(
+                dep, spec["package"], spec["filename"], spec["topics"],
+                executable=spec["executable"], **spec["arguments"],
+            )
+            if ready == set(spec["topics"]):
+                self.dependencies[dep] = spec["required"] | ready
+                self.set_state(dep, STATE_HEALTHY, "restored after upstream recovery")
+                self.healthy_since[dep] = time.monotonic()
+            else:
+                self._schedule_recovery(dep, f"restore failed after {stage} recovery")
+
     def supervise(self):
-        while self.children and not self.should_stop():
+        while (self.children or self.recovery_queue) and not self.should_stop():
             self.readiness.tick()
+            now = time.monotonic()
             for stage, process in reversed(list(self.children.items())):
+                if stage not in self.children:
+                    continue
                 if process.poll() is not None:
+                    if stage == "kiosk" and process.returncode == 0:
+                        report("INFO", "kiosk exited cleanly (0); marking DISABLED.")
+                        self.stop(stage)
+                        self.set_state(stage, STATE_DISABLED, "exited cleanly")
+                        continue
                     report("FAIL", f"{stage} exited ({process.returncode}).")
-                    if stage == "kiosk":
-                        self.requested_stop()
-                    self.stop(stage)
+                    self._schedule_recovery(stage, f"process exited ({process.returncode})")
                     continue
                 required = self.dependencies.get(stage, set())
-                if required - self.readiness.live(required):
-                    report("FAIL", f"{stage}: input or output went stale; stopping this module.")
-                    self.stop(stage)
+                missing = required - self._check_live(required)
+                if missing:
+                    owner = self._fault_owner(stage, missing)
+                    report("FAIL", f"{stage}: stale topics {sorted(missing)}; handling owner {owner}.")
+                    self._schedule_recovery(owner, f"stale topics: {', '.join(sorted(missing))}")
+                    continue
+                healthy_at = self.healthy_since.get(stage)
+                entry = self.module_status.get(stage)
+                if (healthy_at is not None and entry and entry["retries"] > 0
+                        and entry["state"] == STATE_HEALTHY
+                        and now - healthy_at >= self.retry_reset_after):
+                    self.set_state(stage, STATE_HEALTHY, "stable", retries=0)
+
+            for stage, due in list(self.recovery_queue.items()):
+                if self.should_stop():
+                    break
+                if now >= due:
+                    self.recovery_queue.pop(stage, None)
+                    self._attempt_recovery(stage)
 
     def shutdown(self):
         stages = list(reversed(self.children))
@@ -348,6 +685,8 @@ def parse_args():
     parser.add_argument("--enable-imu", action="store_true", help="Start BNO055 and require live /imu/data.")
     parser.add_argument("--check", action="store_true", help="Probe identities and exit without launching nodes.")
     parser.add_argument("--timeout", type=float, default=18, help="Readiness timeout in seconds per launch.")
+    parser.add_argument("--max-retries", type=int, default=3, help="Max auto-recovery retries per failed module.")
+    parser.add_argument("--recovery-cooldown", type=float, default=2.0, help="Seconds to wait before restarting a failed module.")
     parser.add_argument("--esp-port", help="Optional stable ESP or Hoverboard serial alias or by-id/by-path link.")
     parser.add_argument("--lidar-port", help="Stable LiDAR serial alias or by-id/by-path link.")
     for role, serial in zip(CAMERA_ROLES, DEFAULT_SERIALS):
@@ -358,6 +697,10 @@ def parse_args():
         parser.error("Astra serials must be nonempty and unique.")
     if not 0 < args.timeout < float("inf"):
         parser.error("--timeout must be a finite positive number.")
+    if args.max_retries < 0:
+        parser.error("--max-retries must be non-negative.")
+    if not 0 <= args.recovery_cooldown < float("inf"):
+        parser.error("--recovery-cooldown must be a finite non-negative number.")
     return args
 
 

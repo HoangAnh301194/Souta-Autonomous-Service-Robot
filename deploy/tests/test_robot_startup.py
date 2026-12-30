@@ -14,7 +14,21 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import hardware_preflight
-from robot_startup import CAMERA_INFO, DEPTH, IMU, POSE, RGB, TRACKING, Startup, stop_group
+from robot_startup import (
+    CAMERA_INFO,
+    DEPTH,
+    IMU,
+    POSE,
+    RGB,
+    STATE_DEGRADED,
+    STATE_DISABLED,
+    STATE_FAILED,
+    STATE_HEALTHY,
+    STATE_RECOVERING,
+    TRACKING,
+    Startup,
+    stop_group,
+)
 
 
 class FakeStartup(Startup):
@@ -197,6 +211,273 @@ class StartupTests(unittest.TestCase):
             esp, lidar, _ = hardware_preflight.preflight(args)
         self.assertIsNone(esp)
         self.assertIsNone(lidar)
+
+    def test_disabled_modules_are_marked_disabled_not_failed(self):
+        startup = FakeStartup(self.workspace, {"/scan", "/odom"})
+        self.bring_up(startup, None, {"path": "/dev/rplidar"}, {})
+        summary = startup.health_summary()
+        self.assertEqual(summary["kiosk"]["state"], STATE_DISABLED)
+        self.assertEqual(summary["imu"]["state"], STATE_DISABLED)
+        self.assertEqual(summary["cameras"]["state"], STATE_DISABLED)
+        self.assertEqual(summary["yolo"]["state"], STATE_DISABLED)
+        self.assertEqual(summary["pose"]["state"], STATE_DISABLED)
+        self.assertEqual(summary["lidar"]["state"], STATE_HEALTHY)
+
+    def test_event_topic_silence_does_not_trigger_stale_fault(self):
+        readiness = Mock()
+        readiness.live.return_value = set()
+        startup = Startup(
+            self.workspace, self.workspace, readiness,
+            SimpleNamespace(max_retries=3, recovery_cooldown=0.0),
+        )
+        startup.event_topics.add("/user/button_event")
+        child = Mock()
+        child.poll.return_value = None
+        startup.children["backend"] = child
+        startup.dependencies["backend"] = {"/user/button_event"}
+        startup.set_state("backend", STATE_HEALTHY, "topics live", retries=0)
+
+        def stop_after_tick():
+            startup.stopping = True
+
+        readiness.tick.side_effect = stop_after_tick
+        with patch.object(startup, "stop") as stop, redirect_stdout(io.StringIO()):
+            startup.supervise()
+        stop.assert_not_called()
+        readiness.live.assert_not_called()
+        self.assertEqual(startup.health_summary()["backend"]["state"], STATE_HEALTHY)
+
+    def test_process_crash_recovers_only_failed_module(self):
+        readiness = Mock()
+        readiness.live.side_effect = lambda topics: set(topics)
+        startup = Startup(
+            self.workspace, self.workspace, readiness,
+            SimpleNamespace(max_retries=3, recovery_cooldown=0.0),
+        )
+        imu_proc = Mock()
+        imu_proc.poll.return_value = 1
+        lidar_proc = Mock()
+        lidar_proc.poll.return_value = None
+        recovered_imu = Mock()
+        recovered_imu.poll.return_value = None
+        startup.children = {"lidar": lidar_proc, "imu": imu_proc}
+        startup.dependencies = {"lidar": {"/scan"}, "imu": {IMU}}
+        startup._record_spec("lidar", "layer1_bringup", "layer1.launch.py", ["/scan"], {"/scan"})
+        startup._record_spec("imu", "bno055_imu", "bnoneko", [IMU], {IMU}, executable=True)
+        startup.set_state("lidar", STATE_HEALTHY, "topics live", retries=0)
+        startup.set_state("imu", STATE_HEALTHY, "topics live", retries=0)
+
+        def fake_launch_ready(stage, *args, **kwargs):
+            startup.children[stage] = recovered_imu
+            return {IMU}
+
+        ticks = {"count": 0}
+
+        def tick():
+            ticks["count"] += 1
+            if ticks["count"] >= 3:
+                startup.stopping = True
+
+        readiness.tick.side_effect = tick
+        with patch.object(startup, "stop", side_effect=lambda s: startup.children.pop(s, None)) as stop, \
+                patch.object(startup, "launch_ready", side_effect=fake_launch_ready) as launch_ready, \
+                redirect_stdout(io.StringIO()):
+            startup.supervise()
+        stop.assert_called_once_with("imu")
+        launch_ready.assert_called_once()
+        self.assertEqual(startup.health_summary()["imu"]["state"], STATE_HEALTHY)
+        self.assertEqual(startup.health_summary()["imu"]["retries"], 1)
+        self.assertEqual(startup.health_summary()["lidar"]["state"], STATE_HEALTHY)
+
+    def test_exhausted_retries_isolate_module_and_keep_others_alive(self):
+        readiness = Mock()
+        readiness.live.side_effect = lambda topics: set() if topics == {IMU} else set(topics)
+        startup = Startup(
+            self.workspace, self.workspace, readiness,
+            SimpleNamespace(max_retries=3, recovery_cooldown=0.0),
+        )
+        imu_proc = Mock()
+        imu_proc.poll.return_value = None
+        lidar_proc = Mock()
+        lidar_proc.poll.return_value = None
+        startup.children = {"lidar": lidar_proc, "imu": imu_proc}
+        startup.dependencies = {"lidar": {"/scan"}, "imu": {IMU}}
+        startup._record_spec("lidar", "layer1_bringup", "layer1.launch.py", ["/scan"], {"/scan"})
+        startup._record_spec("imu", "bno055_imu", "bnoneko", [IMU], {IMU}, executable=True)
+        startup.set_state("lidar", STATE_HEALTHY, "topics live", retries=0)
+        startup.set_state("imu", STATE_HEALTHY, "topics live", retries=0)
+
+        ticks = {"count": 0}
+
+        def tick():
+            ticks["count"] += 1
+            if ticks["count"] >= 6:
+                startup.stopping = True
+
+        readiness.tick.side_effect = tick
+        with patch.object(startup, "stop", side_effect=lambda s: startup.children.pop(s, None)), \
+                patch.object(startup, "launch_ready", return_value=set()) as launch_ready, \
+                redirect_stdout(io.StringIO()):
+            startup.supervise()
+        self.assertEqual(launch_ready.call_count, 3)
+        self.assertEqual(startup.health_summary()["imu"]["state"], STATE_FAILED)
+        self.assertEqual(startup.health_summary()["imu"]["retries"], 3)
+        self.assertEqual(startup.health_summary()["lidar"]["state"], STATE_HEALTHY)
+        self.assertIn("lidar", startup.children)
+        self.assertNotIn("imu", startup.children)
+
+    def test_upstream_stale_restarts_dependent_stages(self):
+        readiness = Mock()
+        state = {"rgb_live": False}
+
+        def live(topics):
+            result = set(topics)
+            if not state["rgb_live"]:
+                result.discard(RGB)
+            return result
+
+        readiness.live.side_effect = live
+        startup = Startup(
+            self.workspace, self.workspace, readiness,
+            SimpleNamespace(max_retries=3, recovery_cooldown=0.0),
+        )
+        for stage in ("cameras", "yolo", "pose"):
+            proc = Mock()
+            proc.poll.return_value = None
+            startup.children[stage] = proc
+        startup.dependencies = {
+            "cameras": {RGB},
+            "yolo": {RGB, TRACKING},
+            "pose": {RGB, TRACKING, POSE},
+        }
+        startup._record_spec("cameras", "mo_hinh", "three_astra.launch.py", [RGB], {RGB})
+        startup._record_spec("yolo", "robot_bringup", "ai_perception.launch.py", [TRACKING], {RGB, TRACKING})
+        startup._record_spec("pose", "hand_wave_detection", "hand_wave_detection.launch.py", [POSE], {RGB, TRACKING, POSE})
+        for stage in ("cameras", "yolo", "pose"):
+            startup.set_state(stage, STATE_HEALTHY, "topics live", retries=0)
+
+        def fake_launch_ready(stage, *args, **kwargs):
+            state["rgb_live"] = True
+            proc = Mock()
+            proc.poll.return_value = None
+            startup.children[stage] = proc
+            return {
+                "cameras": {RGB},
+                "yolo": {TRACKING},
+                "pose": {POSE},
+            }[stage]
+
+        ticks = {"count": 0}
+
+        def tick():
+            ticks["count"] += 1
+            if ticks["count"] >= 3:
+                startup.stopping = True
+
+        stopped = []
+
+        def stop(stage):
+            stopped.append(stage)
+            startup.children.pop(stage, None)
+
+        readiness.tick.side_effect = tick
+        with patch.object(startup, "stop", side_effect=stop), \
+                patch.object(startup, "launch_ready", side_effect=fake_launch_ready) as launch_ready, \
+                redirect_stdout(io.StringIO()):
+            startup.supervise()
+        self.assertEqual(stopped, ["pose", "yolo", "cameras"])
+        self.assertEqual([call.args[0] for call in launch_ready.call_args_list],
+                         ["cameras", "yolo", "pose"])
+        self.assertEqual(startup.health_summary()["cameras"]["state"], STATE_HEALTHY)
+        self.assertEqual(startup.health_summary()["cameras"]["retries"], 1)
+        self.assertEqual(startup.health_summary()["yolo"]["state"], STATE_HEALTHY)
+        self.assertEqual(startup.health_summary()["pose"]["state"], STATE_HEALTHY)
+
+    def test_recovery_waits_for_cooldown_before_restart(self):
+        readiness = Mock()
+        readiness.live.side_effect = lambda topics: set() if topics == {IMU} else set(topics)
+        startup = Startup(
+            self.workspace, self.workspace, readiness,
+            SimpleNamespace(max_retries=3, recovery_cooldown=5.0),
+        )
+        imu_proc = Mock()
+        imu_proc.poll.return_value = 1
+        startup.children = {"imu": imu_proc}
+        startup.dependencies = {"imu": {IMU}}
+        startup._record_spec("imu", "bno055_imu", "bnoneko", [IMU], {IMU}, executable=True)
+        startup.set_state("imu", STATE_HEALTHY, "topics live", retries=0)
+
+        clock = {"now": 100.0}
+        ticks = {"count": 0}
+        launch_times = []
+
+        def fake_launch_ready(*args, **kwargs):
+            launch_times.append(clock["now"])
+            return {IMU}
+
+        def tick():
+            ticks["count"] += 1
+            if ticks["count"] == 2:
+                clock["now"] = 102.0
+            elif ticks["count"] == 3:
+                clock["now"] = 106.0
+            elif ticks["count"] >= 4:
+                startup.stopping = True
+
+        readiness.tick.side_effect = tick
+        with patch("robot_startup.time.monotonic", side_effect=lambda: clock["now"]), \
+                patch.object(startup, "stop", side_effect=lambda s: startup.children.pop(s, None)), \
+                patch.object(startup, "launch_ready", side_effect=fake_launch_ready) as launch_ready, \
+                redirect_stdout(io.StringIO()):
+            startup.supervise()
+        launch_ready.assert_called_once()
+        self.assertEqual(launch_times, [106.0])
+        self.assertEqual(startup.health_summary()["imu"]["state"], STATE_HEALTHY)
+
+    def test_clean_kiosk_exit_marks_disabled_without_restart(self):
+        readiness = Mock()
+        readiness.live.side_effect = lambda topics: set(topics)
+        startup = Startup(
+            self.workspace, self.workspace, readiness,
+            SimpleNamespace(max_retries=3, recovery_cooldown=0.0),
+        )
+        kiosk_proc = Mock()
+        kiosk_proc.poll.return_value = 0
+        kiosk_proc.returncode = 0
+        lidar_proc = Mock()
+        lidar_proc.poll.return_value = None
+        startup.children = {"lidar": lidar_proc, "kiosk": kiosk_proc}
+        startup.dependencies = {"lidar": {"/scan"}}
+        startup._record_spec("kiosk", "robot_ui", "kiosk.launch.py", [], set())
+        startup._record_spec("lidar", "layer1_bringup", "layer1.launch.py", ["/scan"], {"/scan"})
+        startup.set_state("kiosk", STATE_HEALTHY, "process started", retries=0)
+        startup.set_state("lidar", STATE_HEALTHY, "topics live", retries=0)
+
+        readiness.tick.side_effect = lambda: setattr(startup, "stopping", True)
+        with patch.object(startup, "stop", side_effect=lambda s: startup.children.pop(s, None)), \
+                patch.object(startup, "launch") as launch, \
+                redirect_stdout(io.StringIO()):
+            startup.supervise()
+        launch.assert_not_called()
+        self.assertEqual(startup.health_summary()["kiosk"]["state"], STATE_DISABLED)
+        self.assertEqual(startup.health_summary()["lidar"]["state"], STATE_HEALTHY)
+
+    def test_recovering_state_and_health_json_written(self):
+        startup = Startup(
+            self.workspace, self.workspace, Mock(),
+            SimpleNamespace(max_retries=3, recovery_cooldown=5.0),
+        )
+        startup.children["imu"] = Mock()
+        startup._record_spec("imu", "bno055_imu", "bnoneko", [IMU], {IMU}, executable=True)
+        startup.set_state("imu", STATE_HEALTHY, "topics live", retries=0)
+        with patch.object(startup, "stop", side_effect=lambda s: startup.children.pop(s, None)), \
+                redirect_stdout(io.StringIO()):
+            startup._schedule_recovery("imu", "stale /imu/data")
+        self.assertEqual(startup.health_summary()["imu"]["state"], STATE_RECOVERING)
+        self.assertTrue(startup.health_file.is_file())
+        content = startup.health_file.read_text()
+        self.assertIn(STATE_RECOVERING, content)
+        self.assertEqual(startup.health_summary()["imu"]["retries"], 1)
 
 
 if __name__ == "__main__":

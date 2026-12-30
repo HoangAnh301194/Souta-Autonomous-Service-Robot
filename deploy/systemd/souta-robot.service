@@ -1,0 +1,16 @@
+[Unit]
+Description=Souta robot
+After=display-manager.service
+
+[Service]
+Type=exec
+User=@USER@
+ExecStart=:/bin/bash "@GUARD@"
+KillMode=control-group
+TimeoutStopSec=25
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical.target
