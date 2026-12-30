@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Souta Kiosk
+Comment=Dedicated fullscreen kiosk session for Souta Robot (Product Mode)
+Exec=/usr/local/bin/souta-kiosk-session
+TryExec=/usr/local/bin/souta-kiosk-session
+Type=Application
+DesktopNames=SoutaKiosk

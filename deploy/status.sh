@@ -56,3 +56,17 @@ elif grep -qE '^[-+U]' <<< "${submodules}"; then
 else
     printf 'Submodules           : OK\n'
 fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    svc="souta-robot.service"
+    if systemctl list-unit-files --type=service --no-legend "${svc}" 2>/dev/null | grep -q "^${svc}"; then
+        svc_active="$(systemctl is-active "${svc}" 2>/dev/null || echo "inactive")"
+        svc_enabled="$(systemctl is-enabled "${svc}" 2>/dev/null || echo "disabled")"
+        svc_exec="$(systemctl show -p ExecStart --value "${svc}" 2>/dev/null || true)"
+        svc_match="MISMATCH"
+        if [[ "${svc_exec}" == *"${WORKSPACE_DIR}"* ]]; then
+            svc_match="MATCH"
+        fi
+        printf 'Systemd service      : %s (%s / %s, workspace=%s)\n' "${svc}" "${svc_active}" "${svc_enabled}" "${svc_match}"
+    fi
+fi
