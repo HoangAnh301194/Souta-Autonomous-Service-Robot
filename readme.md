@@ -115,3 +115,49 @@ cd "$WS" && ./kill_all.sh
 | AI Pipeline (3 Astra, YOLO11 TensorRT, RTMPose) | [`docs/ai_pipeline.md`](docs/ai_pipeline.md) |
 | Backend, SLAM, Localization & Nav2 | [`docs/backend_and_nav.md`](docs/backend_and_nav.md) |
 | Tự động nhận diện cổng serial | [`docs/serial_autodetect.md`](docs/serial_autodetect.md) |
+| Systemd, Health Monitoring & Nghiệm thu M4 | [`deploy/docs/M4_SYSTEMD.md`](deploy/docs/M4_SYSTEMD.md), [`deploy/docs/PROGRESS.md`](deploy/docs/PROGRESS.md) |
+
+---
+
+## 5. Chế độ Vận hành (Product / Developer Mode), Rollback & Update trên Orin
+
+Chạy các lệnh sau trên Jetson Orin tại workspace runtime (hiện tại là `~/souta-parent-accept.x60eB1`), qua SSH hoặc TTY (`Ctrl+Alt+F3`):
+
+```bash
+cd "$WS"
+
+# Xem mode, session, service systemd và SSH hiện tại
+bash deploy/mode.sh status
+
+# Chuyển sang Product Mode (vào thẳng Kiosk fullscreen, tắt user GNOME Desktop, tự chạy 9 module)
+bash deploy/mode.sh product && sudo reboot
+
+# Chuyển về Developer Mode (mở Ubuntu Desktop bình thường, tắt autostart service)
+bash deploy/mode.sh developer && sudo reboot
+
+# Khôi phục cấu hình GDM/AccountsService gốc đã backup (/var/lib/souta-mode-backup/)
+bash deploy/mode.sh rollback && sudo reboot
+```
+
+**Cập nhật code chuẩn từ Git (tích hợp M2 + systemd):**
+
+```bash
+cd "$WS"
+
+# Tự động dừng souta-robot.service -> update.sh -> build/skip -> bật lại -> kiểm tra health.json
+bash deploy/deploy_update.sh --no-test
+
+# Xem trạng thái Git, build, lock và khớp workspace của systemd service
+bash deploy/status.sh
+```
+
+**Điều khiển & theo dõi service trực tiếp:**
+
+```bash
+sudo systemctl start souta-robot.service
+sudo systemctl restart souta-robot.service
+sudo systemctl stop souta-robot.service
+sudo journalctl -u souta-robot.service -f
+```
+
+> **Lưu ý:** Ở phạm vi M1–M4, `souta-robot.service` chạy ở chế độ **motor-locked** (tự khởi động Kiosk, LiDAR, IMU, 3 Astra + AI RGB, obstacle detectors, YOLO, RTMPose và `system_monitor_node`; giữ Hoverboard/ESP32, Nav2 và mission offline). Khi cần quay lại Desktop từ màn hình Kiosk, luôn dùng SSH hoặc `Ctrl+Alt+F3` rồi chạy `bash deploy/mode.sh developer && sudo reboot`.
