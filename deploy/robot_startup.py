@@ -480,7 +480,8 @@ class Startup:
                 self.set_state("lidar", STATE_HEALTHY, "topics live", retries=0)
                 self.healthy_since["lidar"] = time.monotonic()
             else:
-                self.set_state("lidar", STATE_FAILED, "initial readiness failed")
+                self.set_state("lidar", STATE_RECOVERING, "initial readiness failed; scheduling retry", retries=1)
+                self.recovery_queue["lidar"] = time.monotonic() + self.recovery_cooldown
         else:
             fallback_lidar = getattr(self.args, "lidar_port", None) or "/dev/rplidar"
             self._record_spec(
@@ -576,7 +577,8 @@ class Startup:
                     self.set_state(stage, STATE_HEALTHY, "topics live", retries=0)
                     self.healthy_since[stage] = time.monotonic()
                 else:
-                    self.set_state(stage, STATE_FAILED, "initial readiness failed")
+                    self.set_state(stage, STATE_RECOVERING, "initial readiness failed; scheduling retry", retries=1)
+                    self.recovery_queue[stage] = time.monotonic() + self.recovery_cooldown
             else:
                 self.waiting_reconnect[stage] = [f"astra_{role}"]
                 self.set_state(stage, STATE_MISSING, f"astra_{role} missing at startup; waiting reconnect", retries=0)
