@@ -12,6 +12,9 @@ from typing import Any, Optional
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
 
 VALID_M4_STATES = ("HEALTHY", "DEGRADED", "RECOVERING", "FAILED", "DISABLED")
+DEVICE_STATUS_FIELDS = (
+    "physical_status", "comm_status", "ros_status", "driver_status", "recovery_status",
+)
 
 
 def default_runtime_dir() -> Path:
@@ -72,6 +75,70 @@ def map_m4_state_to_health_status(state: str, *, active: Optional[bool] = True) 
     return HealthStatus.UNKNOWN
 
 
+def _finite_float(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _device_count(value: Any) -> int:
+    if type(value) is int:
+        return max(0, value)
+    return max(0, int(_finite_float(value) or 0))
+
+
+def _normalize_device(key: str, info: dict[str, Any]) -> dict[str, Any]:
+    device = {
+        field: _text(info.get(field))
+        for field in ("interface", "device_path", "expected_identity", "hint")
+    }
+    device["name"] = _text(info.get("name")) or key
+    for field in DEVICE_STATUS_FIELDS:
+        device[field] = _text(info.get(field)).upper() or "UNKNOWN"
+    device["rate_hz"] = _finite_float(info.get("rate_hz"))
+    device["last_seen"] = _finite_float(info.get("last_seen"))
+    last_error = info.get("last_error")
+    device["last_error"] = last_error if isinstance(last_error, str) else ""
+    device["disconnect_count"] = _device_count(info.get("disconnect_count"))
+    device["retry_count"] = _device_count(info.get("retry_count"))
+    return device
+
+
+def default_hint_for_device(device: dict[str, Any]) -> str:
+    """Return the supplied hint or a Vietnamese suggestion for the device state."""
+    hint = _text(device.get("hint"))
+    if hint:
+        return hint
+    physical = device.get("physical_status")
+    comm = device.get("comm_status")
+    driver = device.get("driver_status")
+    ros = device.get("ros_status")
+    recovery = device.get("recovery_status")
+    if physical == "DISABLED" or driver == "DISABLED":
+        return "Thiết bị đang tắt. Kiểm tra cấu hình nếu cần sử dụng."
+    if physical == "IDENTITY_MISMATCH":
+        return "Kiểm tra số serial, cổng kết nối và cấu hình udev của thiết bị."
+    if physical == "DISCONNECTED":
+        return "Kiểm tra nguồn cấp và cắm lại cáp kết nối của thiết bị."
+    if recovery == "ISOLATED":
+        return "Kiểm tra nhật ký lỗi và kết nối trước khi khởi động lại driver."
+    if recovery == "RECOVERING" or driver == "RECOVERING":
+        return "Chờ driver tự khôi phục rồi bấm Quét lại."
+    if driver in ("DEGRADED", "FAILED") or comm == "ERROR" or ros in ("DEGRADED", "FAILED"):
+        return "Kiểm tra nhật ký driver và luồng dữ liệu trên topic ROS 2."
+    if physical == "CONNECTED" and comm == "OK":
+        return "Kết nối ổn định, chưa cần thao tác."
+    return "Bấm Quét lại và kiểm tra nhật ký nếu trạng thái chưa rõ."
+
+
 def load_startup_health(
     health_path: Optional[Path] = None,
     runtime_dir: Optional[Path] = None,
@@ -84,42 +151,45 @@ def load_startup_health(
         - ``active``: True if startup lock is held, False if ended, None if unknown.
         - ``error``: Optional short error string when JSON/schema is invalid.
         - ``modules``: Mapping of stage name to ``state``, ``retries``, ``reason``.
+        - ``warnings``: List of non-empty warning strings.
+        - ``devices``: Mapping of device ID to normalized peripheral diagnostics.
     """
     base_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
     active = is_startup_session_active(base_dir)
     target = health_path if health_path is not None else find_latest_health_file(base_dir)
-    if target is None or not target.is_file():
-        return {"path": None, "updated_at": None, "active": active, "error": None, "modules": {}}
+    snapshot: dict[str, Any] = {
+        "path": None, "updated_at": None, "active": active, "error": None,
+        "modules": {}, "warnings": [], "devices": {},
+    }
 
     try:
+        if target is None or not target.is_file():
+            return snapshot
+        snapshot["path"] = str(target)
         raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return {
-            "path": str(target),
-            "updated_at": None,
-            "active": active,
-            "error": "invalid_json",
-            "modules": {},
-        }
+    except (OSError, ValueError, RecursionError):
+        snapshot["error"] = "invalid_json"
+        return snapshot
 
     if not isinstance(raw, dict):
-        return {
-            "path": str(target),
-            "updated_at": None,
-            "active": active,
-            "error": "invalid_schema",
-            "modules": {},
+        snapshot["error"] = "invalid_schema"
+        return snapshot
+
+    raw_warnings = raw.get("warnings")
+    if isinstance(raw_warnings, list):
+        snapshot["warnings"] = [warning for entry in raw_warnings if (warning := _text(entry))]
+    raw_devices = raw.get("devices")
+    if isinstance(raw_devices, dict):
+        snapshot["devices"] = {
+            key: _normalize_device(key, info)
+            for key, info in raw_devices.items()
+            if key.strip() and isinstance(info, dict)
         }
 
     raw_modules = raw.get("modules")
     if not isinstance(raw_modules, dict):
-        return {
-            "path": str(target),
-            "updated_at": None,
-            "active": active,
-            "error": "invalid_schema",
-            "modules": {},
-        }
+        snapshot["error"] = "invalid_schema"
+        return snapshot
 
     modules: dict[str, dict[str, Any]] = {}
     for stage, info in raw_modules.items():
@@ -151,10 +221,6 @@ def load_startup_health(
     except (TypeError, ValueError, OverflowError):
         updated_at = None
 
-    return {
-        "path": str(target),
-        "updated_at": updated_at,
-        "active": active,
-        "error": None,
-        "modules": modules,
-    }
+    snapshot["updated_at"] = updated_at
+    snapshot["modules"] = modules
+    return snapshot

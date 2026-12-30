@@ -1,6 +1,7 @@
 """Start the existing Souta launch files in a motor-locked session."""
 
 import argparse
+from collections import deque
 import fcntl
 import json
 import math
@@ -11,6 +12,7 @@ import subprocess
 import tempfile
 import time
 
+from device_diagnostics import DeviceDiagnostics, DEVICE_HINTS, probe_kernel_usb_status
 from hardware_preflight import CAMERA_ROLES, DEFAULT_SERIALS, preflight
 
 
@@ -125,6 +127,7 @@ class Readiness:
         }
         self.qos = qos_profile_sensor_data
         self.received = {}
+        self.samples = {}
         self.subscriptions = {}
 
     def watch(self, topics):
@@ -135,7 +138,10 @@ class Readiness:
 
             def receive(message, topic=topic, validate=validate):
                 if validate(message):
-                    self.received[topic] = time.monotonic()
+                    now = time.monotonic()
+                    self.received[topic] = now
+                    bucket = self.samples.setdefault(topic, deque(maxlen=20))
+                    bucket.append(now)
 
             self.subscriptions[topic] = self.node.create_subscription(
                 msg_type, topic, receive, self.qos,
@@ -147,6 +153,17 @@ class Readiness:
     def reset(self, topics):
         for topic in topics:
             self.received.pop(topic, None)
+            self.samples.pop(topic, None)
+
+    def rates(self, max_age=3.0):
+        now = time.monotonic()
+        result = {}
+        for topic, bucket in self.samples.items():
+            if not bucket or now - bucket[-1] > max_age:
+                result[topic] = 0.0
+            elif len(bucket) >= 2 and bucket[-1] > bucket[0]:
+                result[topic] = (len(bucket) - 1) / (bucket[-1] - bucket[0])
+        return result
 
     def live(self, topics, max_age=3.0, event_topics=EVENT_TOPICS):
         now = time.monotonic()
@@ -193,6 +210,17 @@ class Startup:
         self.retry_reset_after = max(self.recovery_cooldown * 3.0, 10.0)
         self.topic_owners = {}
         self.healthy_since = {}
+        self.diagnostics = None
+        self.waiting_reconnect = {}
+        self._last_health_flush = -float("inf")
+        self._device_topic_map = {
+            "astra_front": DEPTH["front"],
+            "astra_rear": DEPTH["rear"],
+            "astra_ai": DEPTH["ai"],
+            "ai_rgb": RGB,
+            "lidar": "/scan",
+            "bno055": IMU,
+        }
 
     def set_state(self, stage, state, reason="", retries=None):
         entry = self.module_status.get(stage)
@@ -231,10 +259,19 @@ class Startup:
                 for stage, info in self.module_status.items()
             },
         }
+        if self.diagnostics is not None:
+            rates = self.readiness.rates() if hasattr(self.readiness, "rates") else {}
+            if not isinstance(rates, dict):
+                rates = {}
+            self.diagnostics.sync_runtime(self.module_status, rates, self._device_topic_map)
+            devices, warnings = self.diagnostics.snapshot()
+            payload["devices"] = devices
+            payload["warnings"] = warnings
         tmp = self.health_file.with_suffix(".tmp")
         try:
             tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
             os.replace(tmp, self.health_file)
+            self._last_health_flush = time.monotonic()
         except OSError as exc:
             report("WARN", f"Could not write health snapshot: {exc}")
 
@@ -265,8 +302,24 @@ class Startup:
         for topic in outputs:
             self.topic_owners[topic] = stage
 
-    def _dependents_of(self, stage):
-        return [dep for dep in STAGE_DEPENDENTS.get(stage, ()) if dep in self.specs]
+    def _required_devices_for_stage(self, stage):
+        if stage != "cameras":
+            return None
+        spec = self.specs.get("cameras", {})
+        args = spec.get("arguments", {})
+        req = []
+        for role in ("front", "rear", "ai"):
+            if args.get(f"enable_{role}") == "true":
+                req.append(f"astra_{role}")
+        if args.get("enable_ai_rgb") == "true":
+            req.append("ai_rgb")
+        return tuple(req)
+
+    def _upstream_pending(self, stage):
+        for upstream, deps in STAGE_DEPENDENTS.items():
+            if stage in deps and (upstream in self.waiting_reconnect or upstream in self.recovery_queue):
+                return True
+        return False
 
     def _fault_owner(self, stage, missing_topics):
         # Prefer recovering the upstream publisher stage over flapping its dependents.
@@ -339,6 +392,16 @@ class Startup:
         return ready
 
     def bring_up(self, esp, lidar, cameras):
+        if self.diagnostics is None:
+            self.diagnostics = DeviceDiagnostics(
+                camera_serials=tuple(self.args.serials),
+                lidar_port=getattr(self.args, "lidar_port", None),
+                esp_port=getattr(self.args, "esp_port", None),
+                imu_enabled=bool(getattr(self.args, "enable_imu", False)),
+                kernel_checker=probe_kernel_usb_status,
+            )
+            self.diagnostics.seed_from_preflight(esp, lidar, cameras)
+            self.diagnostics.poll(force=True)
         self.serial_ports = {
             "SOUTA_STARTUP_ESP_PORT": esp["path"] if esp else "",
             "SOUTA_STARTUP_LIDAR_PORT": lidar["path"] if lidar else "",
@@ -528,24 +591,45 @@ class Startup:
                 self.stop(stage)
             return
 
-        if stage in self.recovery_queue:
+        if stage in self.recovery_queue or stage in self.waiting_reconnect:
             return
 
         # Stop affected running dependents first in reverse dependency order.
-        dependents = self._dependents_of(stage)
+        dependents = [dep for dep in STAGE_DEPENDENTS.get(stage, ()) if dep in self.specs]
         suspended = list(self.suspended_dependents.get(stage, []))
         for dep in reversed(dependents):
-            was_active = dep in self.children or dep in self.recovery_queue
+            was_active = (
+                dep in self.children
+                or dep in self.recovery_queue
+                or dep in self.waiting_reconnect
+            )
             if dep in self.children:
                 self.stop(dep)
             if was_active and dep not in suspended:
                 suspended.append(dep)
             self.recovery_queue.pop(dep, None)
+            self.waiting_reconnect.pop(dep, None)
             self.healthy_since.pop(dep, None)
 
         if stage in self.children:
             self.stop(stage)
         self.healthy_since.pop(stage, None)
+
+        # Connection-aware check: do not burn retries when hardware is unplugged.
+        if self.diagnostics is not None:
+            phys_ok, missing_devices = self.diagnostics.is_stage_physically_ready(
+                stage, self._required_devices_for_stage(stage),
+            )
+            if not phys_ok:
+                if suspended:
+                    self.suspended_dependents[stage] = suspended
+                self.waiting_reconnect[stage] = missing_devices
+                detail = f"{reason}; waiting for reconnect: {', '.join(missing_devices)}"
+                self.set_state(stage, STATE_DEGRADED, detail)
+                report("WAIT", f"{stage}: hardware disconnected ({', '.join(missing_devices)}); pausing retries.")
+                for dep in suspended:
+                    self.set_state(dep, STATE_DEGRADED, f"waiting for upstream {stage} reconnect")
+                return
 
         entry = self.module_status.get(stage)
         retries = (entry["retries"] if entry else 0) + 1
@@ -631,9 +715,32 @@ class Startup:
                 self._schedule_recovery(dep, f"restore failed after {stage} recovery")
 
     def supervise(self):
-        while (self.children or self.recovery_queue) and not self.should_stop():
+        while (self.children or self.recovery_queue or self.waiting_reconnect) and not self.should_stop():
             self.readiness.tick()
             now = time.monotonic()
+            if self.diagnostics is not None:
+                self.diagnostics.poll()
+                for stage in list(self.waiting_reconnect):
+                    if self._upstream_pending(stage):
+                        continue
+                    phys_ok, _ = self.diagnostics.is_stage_physically_ready(
+                        stage, self._required_devices_for_stage(stage),
+                    )
+                    if phys_ok:
+                        self.waiting_reconnect.pop(stage, None)
+                        entry = self.module_status.get(stage)
+                        retries = (entry["retries"] if entry else 0) + 1
+                        if retries > self.max_retries:
+                            self.set_state(stage, STATE_FAILED, "reconnected but retries exhausted", retries=retries - 1)
+                            continue
+                        self.set_state(
+                            stage, STATE_RECOVERING,
+                            f"device reconnected; cooldown {self.recovery_cooldown:.1f}s",
+                            retries=retries,
+                        )
+                        self.recovery_queue[stage] = now + self.recovery_cooldown
+                if now - self._last_health_flush >= 5.0:
+                    self._write_health()
             for stage, process in reversed(list(self.children.items())):
                 if stage not in self.children:
                     continue

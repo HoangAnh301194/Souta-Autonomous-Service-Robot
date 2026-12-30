@@ -10,16 +10,20 @@ from __future__ import annotations
 
 from collections import deque
 import glob
+import threading
 import time
 from typing import Any, Callable, Optional
+import weakref
 
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
     QCheckBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QScroller,
@@ -36,6 +40,7 @@ from robot_ui.kiosk.pages.system_status.components import (
 )
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
 from robot_ui.kiosk.pages.system_status.startup_health import (
+    default_hint_for_device,
     load_startup_health,
     map_m4_state_to_health_status,
 )
@@ -45,6 +50,23 @@ from robot_ui.kiosk.pages.system_status.theme import KioskTheme
 class ROS2SystemDetailScreen(QWidget):
     """Screen 2: ROS 2 System & Layer Management Screen."""
 
+    _PERIPHERAL_PILLS = {
+        "physical_status": "Kết nối",
+        "comm_status": "Giao tiếp",
+        "driver_status": "Driver",
+        "ros_status": "ROS",
+        "recovery_status": "Khôi phục",
+    }
+    _PERIPHERAL_COLORS = {
+        "CONNECTED": HealthStatus.HEALTHY,
+        "OK": HealthStatus.HEALTHY,
+        "WAITING": HealthStatus.WARNING,
+        "DISCONNECTED": HealthStatus.CRITICAL,
+        "IDENTITY_MISMATCH": HealthStatus.CRITICAL,
+        "ERROR": HealthStatus.CRITICAL,
+        "ISOLATED": HealthStatus.CRITICAL,
+    }
+
     back_requested = pyqtSignal()
     start_layer_requested = pyqtSignal(str)
     stop_layer_requested = pyqtSignal(str)
@@ -53,6 +75,7 @@ class ROS2SystemDetailScreen(QWidget):
     swap_ports_requested = pyqtSignal()
     rescan_ports_requested = pyqtSignal()
     camera_options_changed = pyqtSignal(bool, bool, bool)
+    _startup_health_loaded = pyqtSignal(dict)
 
     def __init__(
         self,
@@ -83,12 +106,13 @@ class ROS2SystemDetailScreen(QWidget):
         self._batch_render_timer.setSingleShot(True)
         self._batch_render_timer.timeout.connect(self._flush_pending_logs)
         self._health_rows: dict[str, dict[str, Any]] = {}
+        self._device_rows: dict[str, dict[str, Any]] = {}
+        self._health_scan_in_progress = False
+        self._startup_health_loaded.connect(self._apply_startup_health, Qt.QueuedConnection)
         self._health_refresh_timer = QTimer(self)
         self._health_refresh_timer.setInterval(2000)
         self._health_refresh_timer.timeout.connect(self.refresh_startup_health)
         self._init_ui()
-        self.refresh_startup_health()
-        self._health_refresh_timer.start()
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -206,6 +230,7 @@ class ROS2SystemDetailScreen(QWidget):
             "#22C55E",
         )
         self.lbl_health_meta = QLabel("Chưa phát hiện health.json từ phiên robot_startup.py")
+        self.lbl_health_meta.setTextFormat(Qt.PlainText)
         self.lbl_health_meta.setStyleSheet(
             f"color: {KioskTheme.COLOR_TEXT_MUTED}; font-size: 11px;"
         )
@@ -221,6 +246,8 @@ class ROS2SystemDetailScreen(QWidget):
         )
         health_layout.addWidget(self.lbl_health_empty)
         c_layout.addWidget(card_health)
+
+        c_layout.addWidget(self._create_peripheral_card())
 
         # B. NHẬT KÝ TIẾN TRÌNH LAYER (LIVE LOG CONSOLE)
         card_log, log_layout = create_section_card("NHẬT KÝ TIẾN TRÌNH LAYER (LIVE LOG CONSOLE)", "#10B981")
@@ -557,20 +584,230 @@ class ROS2SystemDetailScreen(QWidget):
             if self._batch_render_timer.isActive():
                 self._batch_render_timer.stop()
 
-    def refresh_startup_health(self) -> None:
-        """Read latest M4 health.json when visible and update module rows."""
-        if not self.isVisible():
+    def _create_peripheral_card(self) -> QFrame:
+        card, layout = create_section_card("CHẨN ĐOÁN THIẾT BỊ NGOẠI VI (M4.1B)", KioskTheme.COLOR_ACCENT)
+        card.setStyleSheet(card.styleSheet() + f"""
+            QPushButton {{
+                background: {KioskTheme.COLOR_SURFACE_ACTIVE};
+                color: {KioskTheme.COLOR_TEXT_PRIMARY};
+                border: 1px solid {KioskTheme.COLOR_BORDER_LIGHT};
+                border-radius: 6px;
+                padding: 0 12px;
+                font-weight: 600;
+            }}
+            QPushButton:disabled {{ color: {KioskTheme.COLOR_TEXT_MUTED}; }}
+        """)
+        toolbar = QHBoxLayout()
+        toolbar.addWidget(layout.takeAt(0).widget(), 1)
+        self.btn_health_rescan = QPushButton("Quét lại")
+        self.btn_health_rescan.setMinimumHeight(KioskTheme.TOUCH_TARGET_MIN)
+        self.btn_health_rescan.setCursor(Qt.PointingHandCursor)
+        self.btn_health_rescan.clicked.connect(self.refresh_startup_health)
+        toolbar.addWidget(self.btn_health_rescan)
+        layout.addLayout(toolbar)
+
+        self.lbl_peripheral_warnings = QLabel()
+        self.lbl_peripheral_warnings.setTextFormat(Qt.PlainText)
+        self.lbl_peripheral_warnings.setWordWrap(True)
+        self.lbl_peripheral_warnings.setStyleSheet(f"""
+            color: {KioskTheme.COLOR_WARNING};
+            background: {KioskTheme.COLOR_WARNING_BG};
+            border: 1px solid {KioskTheme.COLOR_WARNING};
+            border-radius: 6px;
+            padding: 8px;
+        """)
+        self.lbl_peripheral_warnings.hide()
+        layout.addWidget(self.lbl_peripheral_warnings)
+        self.lbl_peripheral_empty = QLabel("Chưa có dữ liệu chẩn đoán thiết bị.")
+        self.lbl_peripheral_empty.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_SECONDARY};")
+        layout.addWidget(self.lbl_peripheral_empty)
+        self._device_rows_layout = QVBoxLayout()
+        self._device_rows_layout.setSpacing(6)
+        layout.addLayout(self._device_rows_layout)
+        return card
+
+    def _create_device_row(self, key: str) -> dict[str, Any]:
+        frame = QFrame()
+        frame.setObjectName("peripheralRow")
+        frame.setStyleSheet(f"""
+            QFrame#peripheralRow {{
+                background: {KioskTheme.COLOR_SURFACE_ALT};
+                border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                border-radius: 6px;
+            }}
+        """)
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(10, 4, 10, 8)
+        layout.setSpacing(4)
+
+        header = QHBoxLayout()
+        identity = QLabel()
+        identity.setTextFormat(Qt.PlainText)
+        identity.setWordWrap(True)
+        identity.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_PRIMARY}; font-weight: 700;")
+        header.addWidget(identity, 1)
+        detail_button = QPushButton("Chi tiết")
+        detail_button.setMinimumHeight(KioskTheme.TOUCH_TARGET_MIN)
+        detail_button.setCursor(Qt.PointingHandCursor)
+        detail_button.clicked.connect(lambda: self._show_device_details(key))
+        header.addWidget(detail_button)
+        layout.addLayout(header)
+
+        states = QHBoxLayout()
+        states.setSpacing(6)
+        pills = {}
+        for field in self._PERIPHERAL_PILLS:
+            pill = StatusPill()
+            pill.setTextFormat(Qt.PlainText)
+            pills[field] = pill
+            states.addWidget(pill)
+        states.addStretch()
+        layout.addLayout(states)
+
+        metrics = QLabel()
+        error = QLabel()
+        for label in (metrics, error):
+            label.setTextFormat(Qt.PlainText)
+            label.setWordWrap(True)
+            label.setStyleSheet(f"color: {KioskTheme.COLOR_TEXT_SECONDARY}; font-size: 12px;")
+            layout.addWidget(label)
+        self._device_rows_layout.addWidget(frame)
+        return {
+            "frame": frame,
+            "identity": identity,
+            "pills": pills,
+            "metrics": metrics,
+            "error": error,
+            "detail_button": detail_button,
+        }
+
+    def _update_peripherals(
+        self, devices: dict[str, dict[str, Any]], warnings: list[str], active: Optional[bool],
+    ) -> None:
+        banner_text = "\n".join(warnings)
+        self.lbl_peripheral_warnings.setText(f"Cảnh báo hệ thống / USB\n{banner_text}" if warnings else "")
+        self.lbl_peripheral_warnings.setVisible(bool(warnings))
+        self.lbl_peripheral_empty.setVisible(not devices)
+
+        for key in self._device_rows.keys() - devices.keys():
+            frame = self._device_rows.pop(key)["frame"]
+            self._device_rows_layout.removeWidget(frame)
+            frame.hide()
+            frame.deleteLater()
+
+        for key, device in devices.items():
+            if key not in self._device_rows:
+                self._device_rows[key] = self._create_device_row(key)
+            row = self._device_rows[key]
+            row["device"] = device
+            interface = device["interface"] or "—"
+            path = device["device_path"] or "—"
+            row["identity"].setText(f"{device['name']}  ·  {interface}  ·  {path}")
+            for field, caption in self._PERIPHERAL_PILLS.items():
+                state = device[field]
+                color = map_m4_state_to_health_status(state, active=active)
+                if active is not False:
+                    color = self._PERIPHERAL_COLORS.get(state, color)
+                display_state = state if len(state) <= 20 else state[:19] + "…"
+                row["pills"][field].set_status(f"{caption} · {display_state}", color)
+
+            rate = device["rate_hz"]
+            rate_text = f"{rate:.2f} Hz" if rate is not None else "—"
+            last_seen = device["last_seen"]
+            seen_text = "—"
+            if last_seen is not None:
+                try:
+                    seen_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last_seen))
+                except (ValueError, OverflowError, OSError):
+                    pass
+            row["metrics"].setText(
+                f"Tần số: {rate_text}  ·  Lần cuối: {seen_text}  ·  "
+                f"Mất kết nối: {device['disconnect_count']}  ·  Thử lại: {device['retry_count']}"
+            )
+            error_preview = " ".join(device["last_error"].split())
+            if len(error_preview) > 80:
+                error_preview = error_preview[:79] + "…"
+            row["error"].setText(f"Lỗi cuối: {error_preview or '—'}")
+
+    def _show_device_details(self, key: str) -> None:
+        row = self._device_rows.get(key)
+        if not self.isVisible() or row is None:
             return
-        self.update_startup_health(load_startup_health())
+        device = row["device"]
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setWindowTitle(f"Chi tiết · {device['name']}")
+        dialog.resize(600, 320)
+        layout = QVBoxLayout(dialog)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setPlainText(
+            f"Định danh mong đợi: {device['expected_identity'] or '—'}\n"
+            f"Gợi ý: {default_hint_for_device(device)}\n\n"
+            f"Lỗi cuối:\n{device['last_error'] or '—'}"
+        )
+        layout.addWidget(details)
+        close_button = QPushButton("Đóng")
+        close_button.setMinimumHeight(KioskTheme.TOUCH_TARGET_MIN)
+        close_button.clicked.connect(dialog.accept)
+        layout.addWidget(close_button)
+        dialog.open()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.btn_health_rescan.setEnabled(not self._health_scan_in_progress)
+        self.refresh_startup_health()
+        self._health_refresh_timer.start()
+
+    def hideEvent(self, event) -> None:
+        self._health_refresh_timer.stop()
+        super().hideEvent(event)
+
+    def refresh_startup_health(self) -> None:
+        """Load health.json off the GUI thread with at most one read in flight."""
+        if not self.isVisible() or self._health_scan_in_progress:
+            return
+        self._health_scan_in_progress = True
+        self.btn_health_rescan.setEnabled(False)
+        screen_ref = weakref.ref(self)
+
+        def read_snapshot() -> None:
+            snapshot = {"error": "read_failed"}
+            try:
+                snapshot = load_startup_health()
+            except OSError:
+                pass
+            finally:
+                screen = screen_ref()
+                if screen is not None:
+                    try:
+                        screen._startup_health_loaded.emit(snapshot)
+                    except RuntimeError:
+                        # The Qt widget may have been deleted while the read ran.
+                        pass
+
+        try:
+            threading.Thread(target=read_snapshot, daemon=True).start()
+        except RuntimeError:
+            self._apply_startup_health({"error": "read_failed"})
+
+    @pyqtSlot(dict)
+    def _apply_startup_health(self, snapshot: dict[str, Any]) -> None:
+        self._health_scan_in_progress = False
+        if self.isVisible():
+            self.btn_health_rescan.setEnabled(True)
+            self.update_startup_health(snapshot)
 
     def update_startup_health(self, snapshot: dict[str, Any]) -> None:
-        """Render M4 module states, retry counts, and reasons from a snapshot."""
-        modules = snapshot.get("modules") if isinstance(snapshot, dict) else {}
+        """Render module health and peripheral diagnostics from a snapshot."""
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        modules = snapshot.get("modules")
         if not isinstance(modules, dict):
             modules = {}
-        updated_at = snapshot.get("updated_at") if isinstance(snapshot, dict) else None
-        active = snapshot.get("active") if isinstance(snapshot, dict) else None
-        error = snapshot.get("error") if isinstance(snapshot, dict) else None
+        updated_at = snapshot.get("updated_at")
+        active = snapshot.get("active")
+        error = snapshot.get("error")
 
         if error:
             self.lbl_health_meta.setText(f"Nguồn: health.json (lỗi dữ liệu: {error})")
@@ -588,18 +825,14 @@ class ROS2SystemDetailScreen(QWidget):
         else:
             self.lbl_health_meta.setText("Chưa phát hiện health.json từ phiên robot_startup.py")
 
-        if not modules:
-            self.lbl_health_empty.show()
-            for stage in list(self._health_rows):
-                row_info = self._health_rows.pop(stage)
-                row_info["frame"].deleteLater()
-            return
-
-        self.lbl_health_empty.hide()
+        self._update_peripherals(snapshot.get("devices", {}), snapshot.get("warnings", []), active)
+        self.lbl_health_empty.setVisible(not modules)
         for stage in list(self._health_rows):
             if stage not in modules:
-                row_info = self._health_rows.pop(stage)
-                row_info["frame"].deleteLater()
+                frame = self._health_rows.pop(stage)["frame"]
+                self._health_rows_layout.removeWidget(frame)
+                frame.hide()
+                frame.deleteLater()
 
         for stage in sorted(modules):
             info = modules[stage]
@@ -659,7 +892,7 @@ class ROS2SystemDetailScreen(QWidget):
     def refresh_display(self) -> None:
         """Cập nhật lại giao diện và snapshot log khi mở lại màn hình ROS 2."""
         self._refresh_log_view()
-        self.update_startup_health(load_startup_health())
+        self.refresh_startup_health()
 
     def append_layer_log(self, layer_key: str, text: str) -> None:
         """Thêm dòng log mới từ tiến trình Layer và chỉ render lên console theo batch nếu đang hiển thị."""

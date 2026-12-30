@@ -1,6 +1,6 @@
 # SOUTA deployment acceptance
 
-- Current milestone: M4.1–M4.3 Health Monitoring, Auto Recovery & Systemd (motor-locked). Branch `feature/system-packaging`, baseline `dd3c934`. PC & Orin unit/systemd tests and live Orin fault injection PASS; `souta-robot.service` installed `disabled` (reboot test pending explicit user confirmation). Full Hoverboard motion/Nav2 and manual IMU calibration remain PENDING.
+- Current milestone: M4.1B + M4.2B Hardware Diagnostics & Connection-Aware Recovery (motor-locked, Option A keeping `three_astra.launch.py`). Branch `feature/system-packaging`, baseline `7b8556b`. PC & Orin unit/UI/systemd tests and live Orin diagnostics/recovery PASS; 10-minute soak, physical USB unplug/replug, and reboot test remain PENDING. Full Hoverboard motion/Nav2 and manual IMU calibration remain PENDING.
 - Phase 1 headless PASS. Runtime baseline `fb8f7cf`; Astra reproducibility fix and Orin retest `b3b39a5`. Phase 2 headless PASS from baseline `0304603`; product retest at `2b8a46e`.
 - Orin checkout: `~/souta-phase1.dQsr78`, `feature/system-packaging` at `8f42085` plus the tested fixes published in `fb8f7cf`. Existing `~/ros2_ws` retains its branch and local edits.
 - Baseline: Ubuntu 22.04.5, Humble, Python 3.10.12, L4T R36.4.7, CUDA 12.6.68, TensorRT 10.3.0, torch 2.8.0 with CUDA, NumPy 1.26.4. NVMe free space 37 GiB and available RAM 5.7 GiB at capture.
@@ -126,3 +126,17 @@ and `/tmp/souta-phase2-orin-integrity.log`.
   - Live AI fault injection (`kill -9 yolo_node` PID `6706`): detected stale `/yolo/tracking`, stopped `pose` + `yolo`, `yolo: HEALTHY -> RECOVERING [retries=1/3] -> HEALTHY` (PID `6974`), `pose: HEALTHY -> DEGRADED -> RECOVERING -> HEALTHY` (PID `7041`); `sllidar_node` (`6372`), `system_monitor_node` (`6843`), `bnoneko` (`6908`) untouched.
   - Lifecycle: `restart` moved `MainPID 5585 -> 7126` (`active`); `stop` returned `inactive`, `enabled=disabled`, lingering processes `NONE`.
 - **Pending:** Orin reboot test (requires explicit user confirmation before rebooting) and enabling autostart only after acceptance.
+
+## M4.1B + M4.2B acceptance status (Option A, motor-locked)
+
+- **Design (Option A):** Kept `three_astra.launch.py` unchanged (avoids OpenNI semaphore mismatch with `device_num`). Added passive `deploy/device_diagnostics.py` (sysfs/symlink/`/proc/asound`, zero TTY/I²C/OpenNI/ALSA contention, `dmesg` rate-limited to 30s with non-root `WARN` fallback), integrated connection-aware recovery and per-topic Hz into `deploy/robot_startup.py` (`health.json` extended backward-compatibly with `"devices"` and `"warnings"`), and extended Kiosk Admin `System Status -> ROS 2 System` for `1024x600` (background `Quét lại` thread, Vietnamese hints, multi-USB warning banner, detail dialog).
+- **Cross-review (Antigravity + Codex CLI):** Fixed enabled-camera recovery gate, dependent ordering when `waiting_reconnect`, `ai_rgb` sharing physical USB with `astra_ai` (avoids false multi-USB warning), `COMM_OK` suppression on disconnected devices, `rate_hz` reset to `0.0`, `dmesg` rate-limit (30s), and initial `poll(force=True)` after preflight.
+- **PASS thực tế (PC & Orin `~/souta-parent-accept.x60eB1`, `~/ros2_ws` untouched):**
+  - PC: `py_compile` PASS, `deploy/tests` **27/27 PASS**, `test_systemd.sh` PASS, `robot_ui` pytest **24/24 PASS**, `colcon build --packages-select robot_ui --symlink-install` PASS.
+  - Orin: `colcon build robot_ui` PASS (`3.93s`), `deploy/tests` **27/27 PASS**, `test_systemd.sh` PASS, `robot_ui` pytest **24/24 PASS** (`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`).
+  - Live `health.json`: `astra_front` `CONNECTED` (`24.81 Hz`), `astra_rear` `CONNECTED` (`21.23 Hz`), `astra_ai` `CONNECTED` (`27.13 Hz`), `ai_rgb` `CONNECTED` (`5.60 Hz`), `lidar` `CONNECTED` (`7.28 Hz`), `bno055` `CONNECTED` `/dev/i2c-7` (`48.43 Hz`), `hoverboard` `CONNECTED`/`DISABLED` (motor-locked), `audio_mic` `CONNECTED`/`WAITING` (busy capture detected passively), `audio_speaker` `CONNECTED`.
+  - Live fault injection (`kill -9 bnoneko` PID `9439`): recovered to PID `9820` (`RECOVERING [retries=1/3] -> HEALTHY`), `sllidar_node` (`9360`) untouched; `kiosk.log` 0 errors; `stop` returned `inactive`, `enabled=disabled`, 0 lingering processes.
+  - Supervisor overhead (56s sample during bring-up): `robot_startup.py` RSS `74.9 MB` (`0.9%` RAM), CPU `28.9%` (includes ROS image/depth readiness callbacks).
+- **PASS giả lập (`deploy/tests/test_device_diagnostics.py`):** USB disconnect/reconnect with changed `devpath`, wrong serial `IDENTITY_MISMATCH`, multi-USB simultaneous drop warning (explicitly noting current is unmeasured), `dmesg` permission denied `WARN`, connection-aware wait-reconnect without burning retries.
+- **WARN:** Non-root `dmesg` reports `Không có quyền đọc kernel log (dmesg)` (graceful, does not block operation); `audio_mic` capture currently held by another process (`WAITING`).
+- **PENDING:** 10-minute continuous soak test with steady-state CPU/RAM profiling, physical USB unplug/replug test (requires user hands-on confirmation), Orin reboot test, and Hoverboard/Nav2/manual IMU calibration.
