@@ -51,9 +51,9 @@ class KioskTheme:
         s_val = status.value if isinstance(status, HealthStatus) else str(status).upper()
         if s_val in ("HEALTHY", "READY", "RUNNING", "PASS"):
             return cls.COLOR_HEALTHY
-        if s_val in ("WARNING", "CHECKING"):
+        if s_val in ("WARNING", "CHECKING", "DEGRADED", "RECOVERING"):
             return cls.COLOR_WARNING
-        if s_val in ("CRITICAL", "FAIL", "ERROR", "STOPPED"):
+        if s_val in ("CRITICAL", "FAIL", "FAILED", "ERROR", "STOPPED"):
             return cls.COLOR_CRITICAL
         return cls.COLOR_UNKNOWN
 
@@ -62,9 +62,9 @@ class KioskTheme:
         s_val = status.value if isinstance(status, HealthStatus) else str(status).upper()
         if s_val in ("HEALTHY", "READY", "RUNNING", "PASS"):
             return cls.COLOR_HEALTHY_BG
-        if s_val in ("WARNING", "CHECKING"):
+        if s_val in ("WARNING", "CHECKING", "DEGRADED", "RECOVERING"):
             return cls.COLOR_WARNING_BG
-        if s_val in ("CRITICAL", "FAIL", "ERROR", "STOPPED"):
+        if s_val in ("CRITICAL", "FAIL", "FAILED", "ERROR", "STOPPED"):
             return cls.COLOR_CRITICAL_BG
         return cls.COLOR_UNKNOWN_BG
 

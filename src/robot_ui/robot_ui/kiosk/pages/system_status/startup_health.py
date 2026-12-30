@@ -1,0 +1,160 @@
+"""startup_health.py - Read-only loader for M4 startup health.json snapshots."""
+from __future__ import annotations
+
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+from typing import Any, Optional
+
+from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
+
+VALID_M4_STATES = ("HEALTHY", "DEGRADED", "RECOVERING", "FAILED", "DISABLED")
+
+
+def default_runtime_dir() -> Path:
+    """Return the private runtime directory created by deploy/robot_startup.py."""
+    return Path(tempfile.gettempdir()) / f"souta-startup-{os.getuid()}"
+
+
+def find_latest_health_file(runtime_dir: Optional[Path] = None) -> Optional[Path]:
+    """Return the newest session health.json path, or None if unavailable."""
+    base_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
+    if not base_dir.is_dir():
+        return None
+    candidates = [path for path in base_dir.glob("session-*/health.json") if path.is_file()]
+    if not candidates:
+        return None
+    try:
+        return max(candidates, key=lambda path: path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def is_startup_session_active(runtime_dir: Optional[Path] = None) -> Optional[bool]:
+    """Check whether robot_startup.py currently holds its runtime lock.
+
+    Returns True if active, False if lock file exists and is free, or None if unknown.
+    """
+    base_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
+    lock_file = base_dir / "lock"
+    if not lock_file.is_file():
+        return None
+    try:
+        with lock_file.open("r", encoding="utf-8") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            finally:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            return False
+    except OSError:
+        return None
+
+
+def map_m4_state_to_health_status(state: str, *, active: Optional[bool] = True) -> HealthStatus:
+    """Map an M4 module state string to a Kiosk HealthStatus enum value."""
+    if active is False:
+        return HealthStatus.UNKNOWN
+    normalized = str(state).upper().strip()
+    if normalized == "HEALTHY":
+        return HealthStatus.HEALTHY
+    if normalized in ("DEGRADED", "RECOVERING"):
+        return HealthStatus.WARNING
+    if normalized == "FAILED":
+        return HealthStatus.CRITICAL
+    return HealthStatus.UNKNOWN
+
+
+def load_startup_health(
+    health_path: Optional[Path] = None,
+    runtime_dir: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Load and normalize the latest M4 health.json snapshot.
+
+    Returns a dictionary containing:
+        - ``path``: Path string of the loaded file, or None.
+        - ``updated_at``: Finite epoch float timestamp, or None.
+        - ``active``: True if startup lock is held, False if ended, None if unknown.
+        - ``error``: Optional short error string when JSON/schema is invalid.
+        - ``modules``: Mapping of stage name to ``state``, ``retries``, ``reason``.
+    """
+    base_dir = runtime_dir if runtime_dir is not None else default_runtime_dir()
+    active = is_startup_session_active(base_dir)
+    target = health_path if health_path is not None else find_latest_health_file(base_dir)
+    if target is None or not target.is_file():
+        return {"path": None, "updated_at": None, "active": active, "error": None, "modules": {}}
+
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {
+            "path": str(target),
+            "updated_at": None,
+            "active": active,
+            "error": "invalid_json",
+            "modules": {},
+        }
+
+    if not isinstance(raw, dict):
+        return {
+            "path": str(target),
+            "updated_at": None,
+            "active": active,
+            "error": "invalid_schema",
+            "modules": {},
+        }
+
+    raw_modules = raw.get("modules")
+    if not isinstance(raw_modules, dict):
+        return {
+            "path": str(target),
+            "updated_at": None,
+            "active": active,
+            "error": "invalid_schema",
+            "modules": {},
+        }
+
+    modules: dict[str, dict[str, Any]] = {}
+    for stage, info in raw_modules.items():
+        if not isinstance(info, dict):
+            continue
+        state = str(info.get("state", "UNKNOWN")).upper().strip()
+        if state not in VALID_M4_STATES:
+            state = "UNKNOWN"
+        retries_raw = info.get("retries", 0)
+        try:
+            retries_num = float(retries_raw) if retries_raw is not None else 0.0
+            retries = int(retries_num) if math.isfinite(retries_num) else 0
+        except (TypeError, ValueError, OverflowError):
+            retries = 0
+        reason_raw = info.get("reason")
+        reason = "" if reason_raw is None else str(reason_raw).strip()
+        modules[str(stage)] = {
+            "state": state,
+            "retries": max(0, retries),
+            "reason": reason,
+        }
+
+    updated_at_raw = raw.get("updated_at")
+    try:
+        parsed_ts = float(updated_at_raw) if updated_at_raw is not None else None
+        updated_at: Optional[float] = (
+            parsed_ts if parsed_ts is not None and math.isfinite(parsed_ts) else None
+        )
+    except (TypeError, ValueError, OverflowError):
+        updated_at = None
+
+    return {
+        "path": str(target),
+        "updated_at": updated_at,
+        "active": active,
+        "error": None,
+        "modules": modules,
+    }

@@ -35,6 +35,10 @@ from robot_ui.kiosk.pages.system_status.components import (
     create_section_card,
 )
 from robot_ui.kiosk.pages.system_status.contracts import HealthStatus
+from robot_ui.kiosk.pages.system_status.startup_health import (
+    load_startup_health,
+    map_m4_state_to_health_status,
+)
 from robot_ui.kiosk.pages.system_status.theme import KioskTheme
 
 
@@ -78,7 +82,13 @@ class ROS2SystemDetailScreen(QWidget):
         self._batch_render_timer.setInterval(100)  # Gom log flush định kỳ 100ms
         self._batch_render_timer.setSingleShot(True)
         self._batch_render_timer.timeout.connect(self._flush_pending_logs)
+        self._health_rows: dict[str, dict[str, Any]] = {}
+        self._health_refresh_timer = QTimer(self)
+        self._health_refresh_timer.setInterval(2000)
+        self._health_refresh_timer.timeout.connect(self.refresh_startup_health)
         self._init_ui()
+        self.refresh_startup_health()
+        self._health_refresh_timer.start()
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -189,6 +199,28 @@ class ROS2SystemDetailScreen(QWidget):
             }
 
         c_layout.addWidget(card_layers)
+
+        # A2. TRẠNG THÁI MODULE KHỞI ĐỘNG (M4 HEALTH & AUTO-RECOVERY)
+        card_health, health_layout = create_section_card(
+            "TRẠNG THÁI MODULE KHỞI ĐỘNG (M4 HEALTH & AUTO-RECOVERY)",
+            "#22C55E",
+        )
+        self.lbl_health_meta = QLabel("Chưa phát hiện health.json từ phiên robot_startup.py")
+        self.lbl_health_meta.setStyleSheet(
+            f"color: {KioskTheme.COLOR_TEXT_MUTED}; font-size: 11px;"
+        )
+        health_layout.addWidget(self.lbl_health_meta)
+
+        self._health_rows_layout = QVBoxLayout()
+        self._health_rows_layout.setSpacing(6)
+        health_layout.addLayout(self._health_rows_layout)
+
+        self.lbl_health_empty = QLabel("Không có dữ liệu module M4 (hệ thống đang chạy thủ công hoặc chưa khởi động).")
+        self.lbl_health_empty.setStyleSheet(
+            f"color: {KioskTheme.COLOR_TEXT_SECONDARY}; font-size: 11px;"
+        )
+        health_layout.addWidget(self.lbl_health_empty)
+        c_layout.addWidget(card_health)
 
         # B. NHẬT KÝ TIẾN TRÌNH LAYER (LIVE LOG CONSOLE)
         card_log, log_layout = create_section_card("NHẬT KÝ TIẾN TRÌNH LAYER (LIVE LOG CONSOLE)", "#10B981")
@@ -525,9 +557,109 @@ class ROS2SystemDetailScreen(QWidget):
             if self._batch_render_timer.isActive():
                 self._batch_render_timer.stop()
 
+    def refresh_startup_health(self) -> None:
+        """Read latest M4 health.json when visible and update module rows."""
+        if not self.isVisible():
+            return
+        self.update_startup_health(load_startup_health())
+
+    def update_startup_health(self, snapshot: dict[str, Any]) -> None:
+        """Render M4 module states, retry counts, and reasons from a snapshot."""
+        modules = snapshot.get("modules") if isinstance(snapshot, dict) else {}
+        if not isinstance(modules, dict):
+            modules = {}
+        updated_at = snapshot.get("updated_at") if isinstance(snapshot, dict) else None
+        active = snapshot.get("active") if isinstance(snapshot, dict) else None
+        error = snapshot.get("error") if isinstance(snapshot, dict) else None
+
+        if error:
+            self.lbl_health_meta.setText(f"Nguồn: health.json (lỗi dữ liệu: {error})")
+        elif updated_at is not None:
+            try:
+                stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(updated_at)))
+            except (TypeError, ValueError, OverflowError, OSError):
+                stamp = "không hợp lệ"
+            if active is False:
+                self.lbl_health_meta.setText(f"Phiên startup đã kết thúc · Dữ liệu cuối: {stamp}")
+            else:
+                self.lbl_health_meta.setText(f"Nguồn: health.json · Cập nhật: {stamp}")
+        elif snapshot.get("path"):
+            self.lbl_health_meta.setText("Nguồn: health.json (chưa đọc được dữ liệu hợp lệ)")
+        else:
+            self.lbl_health_meta.setText("Chưa phát hiện health.json từ phiên robot_startup.py")
+
+        if not modules:
+            self.lbl_health_empty.show()
+            for stage in list(self._health_rows):
+                row_info = self._health_rows.pop(stage)
+                row_info["frame"].deleteLater()
+            return
+
+        self.lbl_health_empty.hide()
+        for stage in list(self._health_rows):
+            if stage not in modules:
+                row_info = self._health_rows.pop(stage)
+                row_info["frame"].deleteLater()
+
+        for stage in sorted(modules):
+            info = modules[stage]
+            state = str(info.get("state", "UNKNOWN")).upper()
+            try:
+                retries = int(info.get("retries", 0))
+            except (TypeError, ValueError, OverflowError):
+                retries = 0
+            reason_raw = info.get("reason")
+            reason = ("" if reason_raw is None else str(reason_raw).strip()) or "—"
+            status_enum = map_m4_state_to_health_status(state, active=active)
+
+            if stage not in self._health_rows:
+                row_frame = QFrame()
+                row_frame.setStyleSheet(f"""
+                    QFrame {{
+                        background-color: {KioskTheme.COLOR_SURFACE_ALT};
+                        border: 1px solid {KioskTheme.COLOR_CARD_BORDER};
+                        border-radius: 6px;
+                    }}
+                """)
+                rl = QHBoxLayout(row_frame)
+                rl.setContentsMargins(10, 6, 10, 6)
+                rl.setSpacing(8)
+
+                text_col = QVBoxLayout()
+                text_col.setSpacing(1)
+                lbl_stage = QLabel(stage)
+                lbl_stage.setTextFormat(Qt.PlainText)
+                lbl_stage.setStyleSheet(
+                    f"color: {KioskTheme.COLOR_TEXT_PRIMARY}; font-size: 12px; font-weight: 700;"
+                )
+                lbl_detail = QLabel("")
+                lbl_detail.setTextFormat(Qt.PlainText)
+                lbl_detail.setWordWrap(True)
+                lbl_detail.setStyleSheet(
+                    f"color: {KioskTheme.COLOR_TEXT_MUTED}; font-size: 11px;"
+                )
+                text_col.addWidget(lbl_stage)
+                text_col.addWidget(lbl_detail)
+                rl.addLayout(text_col, 1)
+
+                pill = StatusPill(state, status_enum)
+                rl.addWidget(pill)
+
+                self._health_rows_layout.addWidget(row_frame)
+                self._health_rows[stage] = {
+                    "frame": row_frame,
+                    "detail_lbl": lbl_detail,
+                    "pill": pill,
+                }
+
+            row_info = self._health_rows[stage]
+            row_info["detail_lbl"].setText(f"retries: {retries} · {reason}")
+            row_info["pill"].set_status(state, status_enum)
+
     def refresh_display(self) -> None:
         """Cập nhật lại giao diện và snapshot log khi mở lại màn hình ROS 2."""
         self._refresh_log_view()
+        self.update_startup_health(load_startup_health())
 
     def append_layer_log(self, layer_key: str, text: str) -> None:
         """Thêm dòng log mới từ tiến trình Layer và chỉ render lên console theo batch nếu đang hiển thị."""
