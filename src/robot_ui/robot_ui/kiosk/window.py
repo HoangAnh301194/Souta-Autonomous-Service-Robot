@@ -816,7 +816,7 @@ class KioskWindow(QMainWindow):
         page = self.pages.get(page_id)
         if page is None:
             return
-        if page_id in {"admin", "navigation", "slam"} and not self._admin_authenticated:
+        if page_id in {"admin", "navigation", "slam", "system_config", "detection_debug"} and not self._admin_authenticated:
             self.get_logger_or_warning("Blocked unauthorized admin navigation")
             return
 
@@ -832,7 +832,7 @@ class KioskWindow(QMainWindow):
             self._page_history.append(self._active_page)
 
         if page_id == "idle" or (
-            page_id == "home" and self._active_page in {"admin", "navigation", "slam"}
+            page_id == "home" and self._active_page in {"admin", "navigation", "slam", "system_config", "detection_debug"}
         ):
             self._admin_authenticated = False
 

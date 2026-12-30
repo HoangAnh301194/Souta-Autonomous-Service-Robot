@@ -1828,7 +1828,7 @@ class NavigationPage(QWidget):
         self.btn_tab_single.setProperty("active", "true")
         self.btn_tab_single.clicked.connect(lambda: self._set_active_mode(0))
 
-        self.btn_tab_patrol = QPushButton("LỘ TRÌNH & TUẦN TRA")
+        self.btn_tab_patrol = QPushButton("LỘ TRÌNH && TUẦN TRA")
         self.btn_tab_patrol.setObjectName("navModeTab")
         self.btn_tab_patrol.setProperty("active", "false")
         self.btn_tab_patrol.clicked.connect(lambda: self._set_active_mode(1))

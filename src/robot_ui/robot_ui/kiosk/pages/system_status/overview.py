@@ -119,7 +119,7 @@ class SystemOverviewScreen(QWidget):
 
         self.badge_bat = self._create_quick_badge("PIN", "--%", HealthStatus.UNKNOWN)
         self.badge_loc = self._create_quick_badge("ĐỊNH VỊ", "CHƯA RÕ", HealthStatus.UNKNOWN)
-        self.badge_nav = self._create_quick_badge("NAV2", "SẴN SÀNG", HealthStatus.HEALTHY)
+        self.badge_nav = self._create_quick_badge("NAV2", "CHƯA RÕ", HealthStatus.UNKNOWN)
 
         badges_row.addWidget(self.badge_bat)
         badges_row.addWidget(self.badge_loc)

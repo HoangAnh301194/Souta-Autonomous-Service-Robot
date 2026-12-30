@@ -162,6 +162,8 @@ class HostTelemetryWorker(QThread):
             except Exception:
                 router_ok = False
 
+        stt_ok = self._cached_cloud_ok
+        stt_latency_ms = self._cached_cloud_latency
         now = time.monotonic()
         if not is_hidden and (now - self._last_cloud_check >= 30.0 or self._last_cloud_check == 0.0):
             self._last_cloud_check = now

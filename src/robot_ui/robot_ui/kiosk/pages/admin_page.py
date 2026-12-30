@@ -230,7 +230,6 @@ class AdminPage(QWidget):
             self.back_button.setText("‹")
             self.back_button.setStyleSheet("color: #ffb32c; font-size: 26px; font-weight: 700;")
         self.back_button.clicked.connect(self.back_requested)
-        self.back_button.clicked.connect(self.logout_requested)
         header.addWidget(self.back_button)
 
         title_box = QVBoxLayout()

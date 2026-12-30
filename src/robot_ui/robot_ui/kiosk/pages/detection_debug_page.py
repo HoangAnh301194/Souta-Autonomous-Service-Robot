@@ -382,7 +382,7 @@ class DetectionDebugPage(QWidget):
 
     def _launch_rqt_pose(self) -> None:
         """Launch rqt_image_view for pose debug stream detached."""
-        cmd = "source /opt/ros/humble/setup.bash && rqt_image_view /ai/pose_image"
+        cmd = "source /opt/ros/humble/setup.bash && rqt_image_view /pose/image_debug"
         try:
             subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:

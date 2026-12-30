@@ -763,7 +763,7 @@ class SlamMapPage(QWidget):
         self.btn_tab_slam.setFixedHeight(48)
         self.btn_tab_slam.clicked.connect(lambda: self._set_active_mode(0))
 
-        self.btn_tab_amcl = QPushButton("ĐỊNH VỊ & CHỌN MAP (AMCL)")
+        self.btn_tab_amcl = QPushButton("ĐỊNH VỊ && CHỌN MAP (AMCL)")
         self.btn_tab_amcl.setObjectName("slamTabButton")
         self.btn_tab_amcl.setCursor(Qt.PointingHandCursor)
         self.btn_tab_amcl.setCheckable(True)
