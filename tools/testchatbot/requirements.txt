@@ -1,0 +1,7 @@
+PyQt5>=5.15
+numpy>=1.21
+requests>=2.28
+# Cài thêm 3 gói dưới nếu muốn test Mic + TinyASR offline + Đọc giọng nói TTS:
+sounddevice>=0.4.6
+tinyasr>=0.1.0
+edge-tts>=6.1.9
