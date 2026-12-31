@@ -237,12 +237,14 @@ def detect_serial_ports(force_swap: bool = False, active_rescan: bool = False) -
 
     esp_port: str | None = None if active_rescan else hb_alias
     lidar_port: str | None = None if active_rescan else lidar_alias
+    probed_lidar = False
+    probed_esp = False
 
     if not active_rescan:
-        # Nhận diện qua tên symlink / chipset (đặc biệt chip Silicon Labs CP2102 của RPLiDAR trên Jetson)
+        # Chỉ nhận diện qua tên alias thiết bị rõ ràng; không đoán theo chip USB-UART chung (cp210, silicon_labs)
         for p in ports:
             key = os.path.basename(p).lower()
-            if lidar_port is None and any(tag in key for tag in ("rplidar", "slamtec", "lidar", "cp210", "silicon_labs")):
+            if lidar_port is None and any(tag in key for tag in ("rplidar", "slamtec", "lidar")):
                 lidar_port = p
             if esp_port is None and any(tag in key for tag in ("hoverboard", "esp32", "esp")):
                 esp_port = p
@@ -271,6 +273,7 @@ def detect_serial_ports(force_swap: bool = False, active_rescan: bool = False) -
         for p in ports:
             if probe_rplidar(p):
                 lidar_port = p
+                probed_lidar = True
                 LOG.info(f"[SerialResolver] Probed RPLiDAR confirmed at {p}")
                 break
 
@@ -279,6 +282,7 @@ def detect_serial_ports(force_swap: bool = False, active_rescan: bool = False) -
         for p in ports:
             if p != lidar_port and is_esp32_port(p):
                 esp_port = p
+                probed_esp = True
                 LOG.info(f"[SerialResolver] Probed ESP32/Hoverboard confirmed at {p}")
                 break
 
@@ -307,6 +311,13 @@ def detect_serial_ports(force_swap: bool = False, active_rescan: bool = False) -
                 esp_port = remaining_candidates[0]
             else:
                 lidar_port = remaining_candidates[0]
+
+    # Nếu cả hai probe đều không xác nhận được (cổng đang bận/offline),
+    # ưu tiên giữ nguyên symlink udev hiện có thay vì đoán mò ttyUSB0/ttyUSB1!
+    if not probed_lidar and not probed_esp and hb_alias and lidar_alias:
+        if force_swap:
+            return lidar_alias, hb_alias, "swap_override"
+        return hb_alias, lidar_alias, "udev_alias"
 
     # Fallback phân bổ cổng nếu vẫn còn thiếu
     if esp_port is None:
@@ -338,9 +349,9 @@ def detect_serial_ports(force_swap: bool = False, active_rescan: bool = False) -
     if lidar_port is None or os.path.realpath(lidar_port) == esp_real:
         lidar_port = "/dev/ttyUSB1" if esp_real != "/dev/ttyUSB1" else "/dev/ttyUSB0"
 
-    # 6. Tự động cố định lại UDEV Rules nếu active_rescan=True
+    # 6. Chỉ cố định lại UDEV Rules khi đã xác nhận bằng dữ liệu probe thực tế
     method = "scan"
-    if active_rescan and esp_port and lidar_port:
+    if active_rescan and esp_port and lidar_port and (probed_lidar or probed_esp):
         rebound = rebind_udev_rules(lidar_port, esp_port)
         if rebound:
             method = "udev_rebound"
